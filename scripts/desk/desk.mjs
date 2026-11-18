@@ -709,7 +709,14 @@ function convoEntry(d) {
   let marks = 0; t = t.replace(/\[Image(?: #\d+)?: source: [^\]]*\]/g, () => { marks++; return ''; }); images = Math.max(images, marks);
   t = t.replace(/<pasted_content[^>]*>\n?/g, '').replace(/\n?<\/pasted_content[^>]*>/g, '').trim();
   if (!t && !images) return null;
-  if (t.startsWith('<task-notification')) return { kind: 'trigger', at, label: '背景工作回報' };
+  if (t.startsWith('<task-notification')) {
+    // Say which background job woke the session: its own description of the command, and whether it failed.
+    const sum = (/<summary>([\s\S]{0,400}?)<\/summary>/.exec(t) || [])[1] || '';
+    const status = ((/<status>(\w+)<\/status>/.exec(t) || [])[1] || '').toLowerCase();
+    const what = ((/"([^"]{1,120})"/.exec(sum) || [])[1] || sum.replace(/\s+/g, ' ')).trim();
+    const bad = status === 'failed' || /exit code [1-9]|failed|killed/i.test(sum);
+    return { kind: 'trigger', at, label: what ? `${bad ? '背景工作失敗' : '背景工作完成'}：${clip(redact(what), 80)}` : '背景工作回報' };
+  }
   if (t.startsWith('<cross-session-message')) { const m = /from-name="([^"]{1,60})"/.exec(t); return { kind: 'trigger', at, label: `其他 session 傳話${m ? `（${m[1]}）` : ''}` }; }
   if (t.startsWith('<command-name>')) { const m = /<command-name>([^<]{1,60})<\/command-name>/.exec(t); const a = /<command-args>([\s\S]{0,500}?)<\/command-args>/.exec(t); return m ? { kind: 'you', at, text: redact(`${m[1]} ${a ? a[1] : ''}`.trim()), images: 0 } : null; }
   if (/^</.test(t) || t.startsWith('[SYSTEM NOTIFICATION') || t.startsWith('This session is being continued') || t.startsWith('Caveat:')) return null;
