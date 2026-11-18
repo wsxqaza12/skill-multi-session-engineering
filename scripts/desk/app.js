@@ -430,9 +430,9 @@
   async function loadConvos() {
     if (C.busyList || !S.data) return; C.busyList = true;
     try { const r = await fetch('/api/convos', { cache: 'no-store' }); if (r.ok) C.list = (await r.json()).convos || []; } catch (e) {}
-    C.busyList = false; renderTalkList();
+    C.busyList = false; if (userBusy()) { if (!U.deferred) { U.deferred = true; setTimeout(() => { U.deferred = false; bgRender(); }, 700); } } else renderTalkList();
   }
-  async function loadConvo(more) {
+  async function loadConvo(more, bg) {
     if (!C.sel || C.loading) return;
     const id = C.sel; C.loading = true; if (more) { C.dirty = true; renderTalkPanel(); }
     try {
@@ -449,7 +449,7 @@
         if (sig !== C.sig) { C.sig = sig; C.pages = [j.turns || []]; C.cursor = j.cursor; C.lower = j.lower; C.sid = j.sid || ''; C.listening = Boolean(j.listening); C.none = Boolean(j.none); C.err = ''; C.dirty = true; }
       }
     } catch (e) { C.err = '服務沒有回應'; C.dirty = true; }
-    C.loading = false; renderTalkPanel();
+    C.loading = false; if (bg) bgTalkPanel(); else renderTalkPanel();
   }
   function selectTalk(id, fromHash) {
     if (C.sel === id) return;
@@ -678,6 +678,27 @@
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('file-view').hidden) { $('file-view').hidden = true; $('file-view').textContent = ''; } });
 
   // ---------- frame ----------
+  // Never rebuild the page under the owner's hands. While typing (IME composing, or a key in the last 3 s in a text box)
+  // or while a pointer is pressed, background updates wait and run once, when things are idle.
+  const U = { composing: false, lastKey: 0, pointer: false, deferred: false, panelDeferred: false };
+  document.addEventListener('compositionstart', () => { U.composing = true; }, true);
+  document.addEventListener('compositionend', () => { U.composing = false; U.lastKey = Date.now(); }, true);
+  document.addEventListener('keydown', (e) => { const t = e.target; if (t && (t.tagName === 'TEXTAREA' || t.tagName === 'INPUT')) U.lastKey = Date.now(); }, true);
+  document.addEventListener('pointerdown', () => { U.pointer = true; }, true);
+  for (const ev of ['pointerup', 'pointercancel']) document.addEventListener(ev, () => { U.pointer = false; }, true);
+  function userBusy() {
+    if (U.composing || U.pointer) return true;
+    const a = document.activeElement;
+    return Boolean(a && (a.tagName === 'TEXTAREA' || a.tagName === 'INPUT') && Date.now() - U.lastKey < 3000);
+  }
+  function bgRender() {
+    if (userBusy()) { if (!U.deferred) { U.deferred = true; setTimeout(() => { U.deferred = false; bgRender(); }, 700); } return; }
+    render();
+  }
+  function bgTalkPanel() {
+    if (userBusy()) { if (!U.panelDeferred) { U.panelDeferred = true; setTimeout(() => { U.panelDeferred = false; bgTalkPanel(); }, 700); } return; }
+    renderTalkPanel();
+  }
   function render() {
     if (!S.data) return;
     const active = document.activeElement && document.activeElement.id;
@@ -686,7 +707,10 @@
     $('rail-foot').textContent = '更新 ' + fmt(S.data.now) + ' · ' + S.data.decisions.filter((d) => d.status !== 'superseded').length + ' 條有效決定';
     if (active) { const back = document.getElementById(active); if (back && (back.tagName === 'TEXTAREA' || back.tagName === 'INPUT')) { back.focus(); try { if (sel != null) back.setSelectionRange(sel, sel); } catch (e) {} } }
   }
+  let refreshing = false; let refreshAgain = false;
   async function refresh() {
+    if (refreshing) { refreshAgain = true; return; } // one at a time; a burst of changes becomes one more refresh
+    refreshing = true;
     try {
       const r = await fetch('/api/state', { cache: 'no-store' });
       if (r.status === 401) { $('status').hidden = false; $('status').textContent = '登入過期了：電腦上用 desk open，手機用 desk pair。'; return; }
@@ -696,8 +720,9 @@
         $('brand-name').textContent = S.data.ui.brand;
         $('brand-title').textContent = S.data.ui.title;
       }
-      $('status').hidden = true; render();
+      $('status').hidden = true; bgRender();
     } catch (e) { $('status').hidden = false; $('status').textContent = '連不到 desk 服務，請確認它還在跑。'; }
+    finally { refreshing = false; if (refreshAgain) { refreshAgain = false; setTimeout(refresh, 400); } }
   }
   $('clear-filter').addEventListener('click', () => { S.filter = null; render(); });
   $('decision-q').addEventListener('input', (e) => { S.q = e.target.value; renderDecisions(); });
@@ -708,12 +733,12 @@
   function connect() {
     try {
       const es = new EventSource('/api/stream');
-      es.addEventListener('changed', () => { refresh(); if (S.view === 'log' && L.loaded && !L.q && !L.day) loadLog(false); if (S.view === 'org') { loadConvos(); if (C.sel && C.pages.length <= 1) loadConvo(false); } });
+      es.addEventListener('changed', () => { refresh(); if (S.view === 'log' && L.loaded && !L.q && !L.day) loadLog(false); if (S.view === 'org') { loadConvos(); if (C.sel && C.pages.length <= 1) loadConvo(false, true); } });
       es.onerror = () => { try { es.close(); } catch (e) {} setTimeout(connect, 5000); };
     } catch (e) {}
   }
   if (!/HeadlessChrome/.test(navigator.userAgent)) {
     connect(); setInterval(refresh, 30000);
-    setInterval(() => { if (document.hidden || S.view !== 'org') return; loadConvos(); if (C.sel && C.pages.length <= 1) loadConvo(false); }, 15000);
+    setInterval(() => { if (document.hidden || S.view !== 'org') return; loadConvos(); if (C.sel && C.pages.length <= 1) loadConvo(false, true); }, 15000);
   }
 })();

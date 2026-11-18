@@ -13,7 +13,7 @@ import { spawn, execFileSync } from 'node:child_process';
 
 const APP_DIR = path.dirname(fileURLToPath(import.meta.url));
 const HOME = process.env.DESK_HOME || path.join(os.homedir(), '.local', 'share', 'desk');
-const DIRS = ['asks', 'answers', 'board', 'decisions', 'deliveries', 'archive', 'board-removed', 'log', 'seen', 'images', 'messages'];
+const DIRS = ['asks', 'answers', 'board', 'decisions', 'deliveries', 'archive', 'board-removed', 'log', 'seen', 'images', 'messages', 'locks'];
 const DEFAULT_PORT = 7801;
 
 // ---------- limits (counted in characters, not bytes) ----------
@@ -359,7 +359,7 @@ async function cmdWait(args) {
   const deadline = timeoutMs ? Date.now() + timeoutMs : Infinity;
   // Print, then record, under a per-consumer lock: two waiters for one consumer never both print an item, and an
   // interrupted waiter can at worst repeat one (each carries a stable id), never lose it.
-  const tryOnce = () => withLock(p('deliveries', `${consumer}.lock`), () => {
+  const tryOnce = () => withLock(p('locks', `${consumer}.lock`), () => { // locks live outside watched folders
     const items = pendingFor(consumer, { all, session, askId });
     const msgs = askId ? [] : pendingMessages(consumer);
     if (!items.length && !msgs.length) return false;
@@ -923,7 +923,9 @@ function serve(args) {
   let exportTimer = null;
   const scheduleExport = () => { const dir = config().exportDir; if (!dir || exportTimer) return; exportTimer = setTimeout(() => { exportTimer = null; try { exportMarkdown(dir); } catch (e) { console.error('[desk] export failed:', e.message); } }, 10000); };
   const notify = () => { scheduleExport(); if (pending) return; pending = setTimeout(() => { pending = null; for (const c of clients) { try { c.write('event: changed\ndata: 1\n\n'); } catch {} } }, 200); };
-  for (const d of ['asks', 'answers', 'board', 'decisions', 'deliveries', 'log', 'messages']) { try { fs.mkdirSync(p(d), { recursive: true }); fs.watch(p(d), notify); } catch {} }
+  // Only real content changes reach the page: temp files, locks and waiters' cursors are ignored (they changed every few seconds).
+  const relevant = (name) => !name || !/(\.tmp|\.lock)$|^watch-/.test(String(name));
+  for (const d of ['asks', 'answers', 'board', 'decisions', 'deliveries', 'log', 'messages']) { try { fs.mkdirSync(p(d), { recursive: true }); fs.watch(p(d), (ev, name) => { if (relevant(name)) notify(); }); } catch {} }
   try { fs.watch(HOME, (ev, name) => { if (name === 'org.json' || name === 'events.jsonl') notify(); }); } catch {}
   setInterval(() => { for (const c of clients) { try { c.write(': ping\n\n'); } catch {} } }, 25000);
   const backupTick = () => {
@@ -1175,7 +1177,7 @@ async function cmdWatch(args) {
     }
     return { items: out.reverse(), top: all[0] };
   };
-  const save = (top) => { if (top) writeJson(curFile, { at: top.at, id: top.id }); };
+  const save = (top) => { if (!top) return; const cur = readJson(curFile, null); if (cur && cur.at === top.at && cur.id === top.id) return; writeJson(curFile, { at: top.at, id: top.id }); }; // write only on change
   const first = fresh();
   if (!cursor) { save(first.top); if (!timeoutMs && args.init) { console.log('（已設定起點）'); return 0; } }
   const show = (r) => {
