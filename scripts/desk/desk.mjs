@@ -1150,6 +1150,11 @@ async function cmdWatch(args) {
   const kinds = new Set(idList('--kinds', args.kinds || 'board,note,ask,answer,decision'));
   const notFrom = new Set(idList('--not-from', args['not-from'] || ''));
   const timeoutMs = args.timeout ? Number(args.timeout) * 1000 : 0;
+  // --digest <minutes>: wake at once only for asks, answers, decisions, the owner's own entries and entries that name
+  // @<as>; everything else (board moves, notes) is held and delivered together at most once per <minutes>.
+  const digestMs = args.digest ? Math.max(1, Number(args.digest) || 30) * 60000 : 0;
+  const urgent = (e) => ['ask', 'answer', 'decision'].includes(e.kind) || e.from === OWNER() || String(e.text || '').includes(`@${as}`);
+  const due = (items) => !digestMs || items.some(urgent) || (items.length && Date.now() - Date.parse(items[0].at) >= digestMs);
   touchSeen(as);
   const curFile = p('deliveries', `watch-${as}.json`);
   const cursor = readJson(curFile, null);
@@ -1170,7 +1175,7 @@ async function cmdWatch(args) {
     for (const e of r.items) console.log(`[desk] ${e.at.slice(5, 16).replace('T', ' ')} ${e.from} ${KINDNAME[e.kind || 'note'] || e.kind}${e.topic ? ` ${e.topic}` : ''}：${String(e.text).split('\n').slice(0, 3).join(' / ').slice(0, 300)}`);
     save(r.top);
   };
-  if (cursor && first.items.length) { show(first); return 0; }
+  if (cursor && first.items.length && due(first.items)) { show(first); return 0; }
   const deadline = timeoutMs ? Date.now() + timeoutMs : Infinity;
   return await new Promise((resolve) => {
     let done = false; let watcher = null; let timer = null;
@@ -1184,8 +1189,9 @@ async function cmdWatch(args) {
         if (c2 && (String(e.at) < c2.at || (String(e.at) === c2.at && String(e.id) <= c2.id))) break;
         if (kinds.has(e.kind || 'note') && !notFrom.has(e.from)) items.push(e);
       }
-      if (items.length) { show({ items: items.reverse(), top: all[0] }); finish(0); }
-      else { if (all[0]) save(all[0]); if (Date.now() > deadline) finish(3); }
+      items.reverse();
+      if (items.length && due(items)) { show({ items, top: all[0] }); finish(0); }
+      else { if (!items.length && all[0]) save(all[0]); if (Date.now() > deadline) finish(3); }
     };
     try { watcher = fs.watch(p('log'), () => setTimeout(poke, 200)); } catch {}
     timer = setInterval(poke, 3000);
@@ -1579,7 +1585,7 @@ const HELP = `desk — 決策台（本機）
   desk decision list | supersede D-x --by D-y [--partial] | reactivate D-x
   desk log --from <id> [--topic …] (--text … | --text-file f | --stdin)   寫一筆日誌（≤3000 字）
   desk log list [--from id] [--day 2026-11-17] [--q 字] [--limit 30]
-  desk watch --as <id> [--kinds board,note,ask,answer,decision] [--not-from <id>] [--timeout 秒]   等別人更新看板／日誌（背景用）
+  desk watch --as <id> [--kinds board,note,ask,answer,decision] [--not-from <id>] [--digest 分鐘] [--timeout 秒]   等別人更新看板／日誌（背景用；--digest 只讓提問、回覆、決定、owner 和 @<id> 立刻叫醒，其餘每隔幾分鐘一起送）
   desk export [--out 資料夾] [--auto on|off]   產生唯讀的 board.md／decisions.md／log.md
   desk freeze-md <檔案>… [--note …]   在舊檔最上面加「歷史紀錄，不再更新」
   desk backup [--setup <私人 git repo 資料夾>] [--every 分鐘]   備份到私人 GitHub repo（服務每小時自動跑）

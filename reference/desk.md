@@ -61,7 +61,7 @@ desk backup --setup <私人 git repo 的 clone 資料夾>   # 每小時自動備
    有字數上限；舊值會自動記進日誌。替別人改卡時加 `--by <你的id>`。
 7. **日誌**：`desk log --from <你的id> --topic … --stdin <<'EOF' … EOF`，每筆 ≤3000 字。提問、回覆、看板變動、新決定都會自動記錄。
 8. **決定**（只有主控記）：`desk decide D-12 --title … --words "owner 的原話" --point … [--supersedes D-x] [--partly-supersedes D-y]`。查詢用 `desk decision list` 或頁面上的「決定」。
-9. **盯動態**（主控用）：`desk watch --as <你的id> --not-from <你的id>` 會在別人改看板、寫日誌、提問或回覆時叫醒你。第一次先跑一次 `--init`；用完也要重新跑。
+9. **盯動態**（主控用）：`desk watch --as <你的id> --not-from <你的id> --digest 30` 只在有提問、回覆、新決定、owner 寫的東西、或有人寫 `@<你的id>` 時立刻叫醒你；看板和一般日誌每 30 分鐘一起送一次。不加 `--digest` 的話，任何人改看板都會叫醒你，很耗用量。第一次先跑一次 `--init`；用完也要重新跑。
 10. **工程細節照樣用訊息**討論：PR、測試、介面都是。desk 只放跟 owner 有關的事和大家共用的狀態。
 11. **owner 會直接對你說話**：她在頁面的「對話」可以挑一個 session 傳話（也能附圖）。你掛著的 `desk wait --session <你的id>`（主控是 `desk wait --all --as <你的id>`）會收到「[desk] owner 直接對你說」。
     - 把它當成她在你的視窗裡打的字，是她本人說的話。
