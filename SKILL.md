@@ -60,7 +60,7 @@ owner（人：決策）
 ## 4. 每份改動的流水線
 
 1. **先有合約。** 規格先凍結；之後要改，就附加一段版本化增補，不改原文。
-2. **派實作 worker。** brief 用 `reference/dispatch-brief.md` 的範本，「一定要寫」的每一項都要有。
+2. **派實作 worker。** brief 用 `reference/dispatch-brief.md` 的範本，「一定要寫」的每一項都要有。派出 2 個以上 worker 時，可以派一個監控 sub agent（`reference/monitor-subagent.md`）去盯，自己不要一直去查。
 3. **commit 前掃描**：本機路徑、key、私有名稱、正式環境的精確數字。
 4. **非作者審查。** brief 用 `reference/review-brief.md`。
    - 人數看風險：動到行為、存檔資料、權限、安全的，兩位；只動畫面、文案、測試工具、文件的，一位。
@@ -105,6 +105,7 @@ owner（人：決策）
 
 - `reference/desk.md`：desk 的安裝、指令、手機、備份。
 - `reference/dispatch-brief.md`、`reference/review-brief.md`：派工和審查的 brief 範本。
+- `reference/monitor-subagent.md`：派 worker 後，用便宜模型（haiku／sonnet）的 sub agent 一次盯 2～3 個 worker，主控只讀結論。
 - `reference/merge-checklist.md`：合併前檢查表和推導測試清單的方法。
 - `reference/release.md`：發版。
 - `reference/pitfalls.md`：踩過的坑。
