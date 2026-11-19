@@ -322,6 +322,35 @@ function formatMessage(m) {
   lines.push(`怎麼回：直接在你的對話裡回答，她會在 desk 的「對話」頁看到你的回覆；要她決定的事照樣用 desk ask。回完記得重新掛 desk wait。`);
   return lines.join('\n');
 }
+// Log entries that name a session (@id) — approvals and rulings from the lead arrive this way — wake its waiter too.
+// The first time a consumer is seen, the start point is "now": old mentions are not replayed.
+const escRe = (x) => String(x).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+function pendingMentions(consumer) {
+  const got = deliveries(consumer);
+  const all = readAllLog().filter((e) => !e.imported);
+  if (!got['mentions:since']) {
+    got['mentions:since'] = all[0] ? String(all[0].at) : nowIso();
+    for (const e of all) { if (String(e.at) !== got['mentions:since']) break; got[`log:${e.id}`] = 'start'; } // same-second entries count as already seen
+    writeJson(p('deliveries', `${consumer}.json`), got); return [];
+  }
+  const re = new RegExp(`@${escRe(consumer)}(?![A-Za-z0-9_-])`);
+  const out = [];
+  for (const e of all) {
+    if (String(e.at) < got['mentions:since']) break;
+    if (e.from === consumer || got[`log:${e.id}`]) continue;
+    if (re.test(String(e.text || ''))) out.push(e);
+  }
+  return out.reverse();
+}
+function formatMention(e, consumer) {
+  return [`[desk] ${labelOf(e.from)} 在 desk 日誌寫給你（@${consumer}）：`, clip(String(e.text || ''), 1500), `時間：${e.at}（日誌編號 ${e.id}；同一個編號收過就不用再處理）`].join('\n');
+}
+function markMentionsDelivered(consumer, items) {
+  if (!items.length) return;
+  const got = deliveries(consumer);
+  for (const e of items) got[`log:${e.id}`] = new Date().toISOString();
+  writeJson(p('deliveries', `${consumer}.json`), got);
+}
 function markMessagesDelivered(consumer, msgs) {
   if (!msgs.length) return;
   const got = deliveries(consumer);
@@ -362,9 +391,10 @@ async function cmdWait(args) {
   const tryOnce = () => withLock(p('locks', `${consumer}.lock`), () => { // locks live outside watched folders
     const items = pendingFor(consumer, { all, session, askId });
     const msgs = askId ? [] : pendingMessages(consumer);
-    if (!items.length && !msgs.length) return false;
-    writeAll([...msgs.map(formatMessage), ...items.map((it) => formatDelivery(it, consumer))].join('\n\n') + '\n'); // throws on a closed pipe: nothing recorded
-    if (!peek) { markDelivered(consumer, items, { asker: !all && !askId ? true : Boolean(session) }); markMessagesDelivered(consumer, msgs); }
+    const ments = session && !all && !askId ? pendingMentions(consumer) : []; // the lead's own @mentions come through its digest watch
+    if (!items.length && !msgs.length && !ments.length) return false;
+    writeAll([...msgs.map(formatMessage), ...items.map((it) => formatDelivery(it, consumer)), ...ments.map((e) => formatMention(e, consumer))].join('\n\n') + '\n'); // throws on a closed pipe: nothing recorded
+    if (!peek) { markDelivered(consumer, items, { asker: !all && !askId ? true : Boolean(session) }); markMessagesDelivered(consumer, msgs); markMentionsDelivered(consumer, ments); }
     return true;
   }, { onBusy: () => false });
   if (tryOnce()) return 0;
@@ -374,6 +404,7 @@ async function cmdWait(args) {
     const finish = (code) => { if (done) return; done = true; try { watcher?.close(); } catch {} clearInterval(timer); resolve(code); };
     const poke = () => { if (done) return; if (tryOnce()) finish(0); else if (Date.now() > deadline) finish(3); };
     try { watcher = fs.watch(p('answers'), () => setTimeout(poke, 150)); } catch {}
+    try { const w3 = fs.watch(p('log'), () => setTimeout(poke, 300)); const w0 = watcher; watcher = { close: () => { try { w0?.close(); } catch {} w3.close(); } }; } catch {}
     try { const w2 = fs.watch(p('messages'), () => setTimeout(poke, 150)); const w1 = watcher; watcher = { close: () => { try { w1?.close(); } catch {} w2.close(); } }; } catch {}
     timer = setInterval(poke, 2000);
   });
@@ -1281,7 +1312,7 @@ async function cmdRegister(args) {
   if (!result.n.name) console.log(`desk：這個 session 已登記為 ${id}（${proj.label || proj.group}），但還沒寫負責什麼。請跑：desk org node ${id} --name '<你負責什麼>' --now '<一行現況>'。`);
   else console.log(`desk：你在組織圖上是 ${id}（${result.n.name}）。`);
   try { const place = placeText(id); if (place) console.log(place); } catch {}
-  console.log(`desk 規則：需要 ${OWNER()} 同意或決定的事，一律用 desk ask --from ${id} 問（附背景、選項和建議），接著在背景跑 desk wait --session ${id}，然後繼續做不受影響的工作。不要在聊天裡寫「你同意我才繼續」然後停下來等。她的回覆一到，wait 會叫醒你。她也可能在 desk 的「對話」頁直接對你說話，同樣經 desk wait 送到：當成她在你視窗裡打的字，直接在對話裡回答，她在頁面上看得到。所以要隨時掛著 desk wait --session <你的id>。說明：~/.claude/skills/multi-session-engineering/reference/desk.md`);
+  console.log(`desk 規則：需要 ${OWNER()} 同意或決定的事，一律用 desk ask --from ${id} 問（附背景、選項和建議），接著在背景跑 desk wait --session ${id}，然後繼續做不受影響的工作。不要在聊天裡寫「你同意我才繼續」然後停下來等。她的回覆一到，wait 會叫醒你。她也可能在 desk 的「對話」頁直接對你說話，同樣經 desk wait 送到：當成她在你視窗裡打的字，直接在對話裡回答，她在頁面上看得到。別人在 desk 日誌寫「@${id}」給你的事（例如主控的核准）也會經 desk wait 送到。所以要隨時掛著 desk wait --session <你的id>。說明：~/.claude/skills/multi-session-engineering/reference/desk.md`);
 }
 
 function cmdExport(args) {
