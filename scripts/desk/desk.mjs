@@ -491,6 +491,13 @@ function cmdDecision(args) {
   ensureHome();
   const sub = args._[1];
   if (sub === 'supersede') { supersede(String(args._[2]), String(args.by), Boolean(args.partial)); console.log('ok'); return; }
+  if (sub === 'note') { // a dated note on an existing decision (links, clarifications); the owner's words are never edited
+    const id = String(args._[2] || ''); const f = decisionFile(id); const d = readJson(f, null); if (!d) throw new UsageError(`找不到 ${id}`);
+    const text = textArg(args, 'text'); check('--text', text, 200, { required: true });
+    const by = args.by ? String(args.by) : LEAD(); checkId('--by', by);
+    d.notes = [...(d.notes || []), { at: nowIso(), by, text }]; writeJson(f, d);
+    writeLog({ from: by, kind: 'decision', text: `${id} 補充：${text}` }); console.log('ok'); return;
+  }
   if (sub === 'reactivate') {
     const f = decisionFile(String(args._[2])); const d = readJson(f); if (!d) throw new UsageError('找不到');
     d.status = 'active'; delete d.supersededBy; writeJson(f, d); logEvent({ type: 'reactivated', id: d.id }); console.log('ok'); return;
@@ -499,7 +506,7 @@ function cmdDecision(args) {
     for (const d of listJson('decisions').sort((a, b) => b.num - a.num)) console.log(`${d.id}\t${d.status}${d.supersededBy ? `→${d.supersededBy}` : ''}\t${d.date}\t${d.title}`);
     return;
   }
-  throw new UsageError('desk decision list | supersede <D-x> --by <D-y> [--partial] | reactivate <D-x>');
+  throw new UsageError('desk decision list | supersede <D-x> --by <D-y> [--partial] | reactivate <D-x> | note <D-x> --text … [--by <id>]');
 }
 
 function cmdLog(args) {
@@ -1622,7 +1629,7 @@ const HELP = `desk — 決策台（本機）
   desk list [--open] [--from id]
   desk board list | set <id> --owner id --title … --now … [--next …] [--waiting …] [--waits-on askId,…] [--status …] [--by 你的 id] | rm <id>
   desk decide D-12 --title … --words … [--point …]×≤3 [--where …] [--supersedes D-x] [--partly-supersedes D-y]
-  desk decision list | supersede D-x --by D-y [--partial] | reactivate D-x
+  desk decision list | supersede D-x --by D-y [--partial] | reactivate D-x | note D-x --text …
   desk log --from <id> [--topic …] (--text … | --text-file f | --stdin)   寫一筆日誌（≤3000 字）
   desk log list [--from id] [--day 2026-11-17] [--q 字] [--limit 30]
   desk watch --as <id> [--kinds board,note,ask,answer,decision] [--not-from <id>] [--digest 分鐘] [--timeout 秒]   等別人更新看板／日誌（背景用；--digest 只讓提問、回覆、決定、owner 和 @<id> 立刻叫醒，其餘每隔幾分鐘一起送）

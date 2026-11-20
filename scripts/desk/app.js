@@ -373,6 +373,7 @@
       if (d.status === 'superseded') flags.append(el('span', 'tag', '已被 ' + d.supersededBy + ' 取代'));
       if (d.partlyBy && d.partlyBy.length) flags.append(el('span', 'tag', '部分被 ' + d.partlyBy.join('、') + ' 修改'));
       if (d.where) flags.append(el('span', 'tag', d.where));
+      for (const n of d.notes || []) body.append(el('p', 'dec-note', '補充（' + fmt(n.at) + '）：' + n.text));
       if (flags.childNodes.length) body.append(flags);
       if ((d.points && d.points.length) || d.hasFull) {
         const det = el('details'); det.append(el('summary', null, '重點與全文'));
