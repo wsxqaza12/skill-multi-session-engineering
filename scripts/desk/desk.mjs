@@ -334,13 +334,20 @@ function pendingMentions(consumer) {
     writeJson(p('deliveries', `${consumer}.json`), got); return [];
   }
   const re = new RegExp(`@${escRe(consumer)}(?![A-Za-z0-9_-])`);
+  const urgentRe = new RegExp(`@${escRe(consumer)}!`);
   const out = [];
   for (const e of all) {
     if (String(e.at) < got['mentions:since']) break;
     if (e.from === consumer || got[`log:${e.id}`]) continue;
     if (re.test(String(e.text || ''))) out.push(e);
   }
-  return out.reverse();
+  out.reverse();
+  // Mentions are batched: wake at once only for the owner's entries or an explicit "@id!" (approval, blocked, decide);
+  // everything else is held and delivered together once the oldest has waited mentionHoldMinutes (default 20).
+  const holdMs = Math.max(0, Number(config().mentionHoldMinutes ?? 20)) * 60000;
+  const urgent = out.some((e) => e.from === OWNER() || urgentRe.test(String(e.text || '')));
+  if (!out.length || urgent || !holdMs) return out;
+  return Date.now() - Date.parse(out[0].at) >= holdMs ? out : [];
 }
 function formatMention(e, consumer) {
   return [`[desk] ${labelOf(e.from)} 在 desk 日誌寫給你（@${consumer}）：`, clip(String(e.text || ''), 1500), `時間：${e.at}（日誌編號 ${e.id}；同一個編號收過就不用再處理）`].join('\n');
@@ -1319,7 +1326,7 @@ async function cmdRegister(args) {
   if (!result.n.name) console.log(`desk：這個 session 已登記為 ${id}（${proj.label || proj.group}），但還沒寫負責什麼。請跑：desk org node ${id} --name '<你負責什麼>' --now '<一行現況>'。`);
   else console.log(`desk：你在組織圖上是 ${id}（${result.n.name}）。`);
   try { const place = placeText(id); if (place) console.log(place); } catch {}
-  console.log(`desk 規則：需要 ${OWNER()} 同意或決定的事，一律用 desk ask --from ${id} 問（附背景、選項和建議），接著在背景跑 desk wait --session ${id}，然後繼續做不受影響的工作。不要在聊天裡寫「你同意我才繼續」然後停下來等。她的回覆一到，wait 會叫醒你。她也可能在 desk 的「對話」頁直接對你說話，同樣經 desk wait 送到：當成她在你視窗裡打的字，直接在對話裡回答，她在頁面上看得到。別人在 desk 日誌寫「@${id}」給你的事（例如主控的核准）也會經 desk wait 送到。所以要隨時掛著 desk wait --session <你的id>。說明：~/.claude/skills/multi-session-engineering/reference/desk.md`);
+  console.log(`desk 規則：需要 ${OWNER()} 同意或決定的事，一律用 desk ask --from ${id} 問（附背景、選項和建議），接著在背景跑 desk wait --session ${id}，然後繼續做不受影響的工作。不要在聊天裡寫「你同意我才繼續」然後停下來等。她的回覆一到，wait 會叫醒你。她也可能在 desk 的「對話」頁直接對你說話，同樣經 desk wait 送到：當成她在你視窗裡打的字，直接在對話裡回答，她在頁面上看得到。別人在 desk 日誌寫「@${id}!」給你的急事（例如主控的核准）會立刻經 desk wait 送到；一般的「@${id}」每 20 分鐘彙整一次。你自己寫進度時不要 @ 別人，急事才用「@對方!」。所以要隨時掛著 desk wait --session <你的id>。說明：~/.claude/skills/multi-session-engineering/reference/desk.md`);
 }
 
 function cmdExport(args) {
