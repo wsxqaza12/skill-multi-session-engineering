@@ -334,20 +334,36 @@ function pendingMentions(consumer) {
     writeJson(p('deliveries', `${consumer}.json`), got); return [];
   }
   const re = new RegExp(`@${escRe(consumer)}(?![A-Za-z0-9_-])`);
-  const urgentRe = new RegExp(`@${escRe(consumer)}!`);
   const out = [];
   for (const e of all) {
     if (String(e.at) < got['mentions:since']) break;
     if (e.from === consumer || got[`log:${e.id}`]) continue;
     if (re.test(String(e.text || ''))) out.push(e);
   }
-  out.reverse();
-  // Mentions are batched: wake at once only for the owner's entries or an explicit "@id!" (approval, blocked, decide);
-  // everything else is held and delivered together once the oldest has waited mentionHoldMinutes (default 20).
-  const holdMs = Math.max(0, Number(config().mentionHoldMinutes ?? 20)) * 60000;
-  const urgent = out.some((e) => e.from === OWNER() || urgentRe.test(String(e.text || '')));
-  if (!out.length || urgent || !holdMs) return out;
-  return Date.now() - Date.parse(out[0].at) >= holdMs ? out : [];
+  return out.reverse();
+}
+// When a session's waiter should wake (desk wait --session). Every wake makes the session re-read its whole
+// conversation, so items are batched:
+// - the owner's direct messages wake at once;
+// - answers to the session's own asks, the owner's log entries and "@id!" wake after a short settle, so a burst of
+//   them (several approvals posted a minute apart) becomes one wake; the settle never delays the first one past
+//   wakeSettleMaxMinutes;
+// - answers the session is only notified of, and plain @id, wait until the oldest has waited mentionHoldMinutes.
+// Whatever is pending rides along when the session wakes.
+function wakeDue(consumer, items, msgs, ments) {
+  if (msgs.length) return true;
+  const cfg = config(); const now = Date.now();
+  const at = (x) => Date.parse(x) || 0;
+  const every = [...items.map(({ ans }) => at(ans.at)), ...ments.map((e) => at(e.at))];
+  if (!every.length) return false;
+  const urgentRe = new RegExp(`@${escRe(consumer)}!`);
+  const prompt = [...items.filter(({ ask }) => ask.from === consumer).map(({ ans }) => at(ans.at)),
+    ...ments.filter((e) => e.from === OWNER() || urgentRe.test(String(e.text || ''))).map((e) => at(e.at))];
+  const settleMs = Math.max(0, Number(cfg.wakeSettleSeconds ?? 90)) * 1000;
+  const capMs = Math.max(settleMs, Number(cfg.wakeSettleMaxMinutes ?? 5) * 60000);
+  if (prompt.length) return now - Math.max(...every) >= settleMs || now - Math.min(...prompt) >= capMs;
+  const holdMs = Math.max(0, Number(cfg.mentionHoldMinutes ?? 20)) * 60000;
+  return now - Math.min(...every) >= holdMs;
 }
 function formatMention(e, consumer) {
   return [`[desk] ${labelOf(e.from)} 在 desk 日誌寫給你（@${consumer}）：`, clip(String(e.text || ''), 1500), `時間：${e.at}（日誌編號 ${e.id}；同一個編號收過就不用再處理）`].join('\n');
@@ -400,6 +416,7 @@ async function cmdWait(args) {
     const msgs = askId ? [] : pendingMessages(consumer);
     const ments = session && !all && !askId ? pendingMentions(consumer) : []; // the lead's own @mentions come through its digest watch
     if (!items.length && !msgs.length && !ments.length) return false;
+    if (session && !all && !askId && !wakeDue(consumer, items, msgs, ments)) return false;
     writeAll([...msgs.map(formatMessage), ...items.map((it) => formatDelivery(it, consumer)), ...ments.map((e) => formatMention(e, consumer))].join('\n\n') + '\n'); // throws on a closed pipe: nothing recorded
     if (!peek) { markDelivered(consumer, items, { asker: !all && !askId ? true : Boolean(session) }); markMessagesDelivered(consumer, msgs); markMentionsDelivered(consumer, ments); }
     return true;
