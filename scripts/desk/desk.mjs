@@ -13,7 +13,7 @@ import { spawn, execFileSync } from 'node:child_process';
 
 const APP_DIR = path.dirname(fileURLToPath(import.meta.url));
 const HOME = process.env.DESK_HOME || path.join(os.homedir(), '.local', 'share', 'desk');
-const DIRS = ['asks', 'answers', 'board', 'decisions', 'deliveries', 'archive', 'board-removed', 'log', 'seen', 'images', 'messages', 'locks'];
+const DIRS = ['asks', 'answers', 'board', 'projects', 'decisions', 'deliveries', 'archive', 'board-removed', 'log', 'seen', 'images', 'messages', 'locks'];
 const DEFAULT_PORT = 7801;
 
 // ---------- limits (counted in characters, not bytes) ----------
@@ -21,6 +21,7 @@ const LIMIT = {
   askTitle: 60, askContext: 2000, optionKey: 20, optionLabel: 30, optionNote: 80, options: 6, recommendText: 300,
   answerText: 2000, outcome: 300,
   boardTitle: 40, boardNow: 80, boardNext: 80, boardWaiting: 30, boardStatus: 10, owner: 20,
+  projTitle: 40, rowTitle: 30, rowNow: 120, rowTarget: 40, rowBlocker: 100,
   decisionTitle: 60, decisionWords: 2000, decisionPoint: 140, decisionPoints: 3,
   nodeNow: 80, nodeName: 30, nodeTmux: 40,
   logText: 3000, logTopic: 30, messageText: 4000,
@@ -483,6 +484,73 @@ function cmdBoard(args) {
   console.log(`set ${id}`);
 }
 
+// ---------- big projects: one table per project, one row per feature; each row's owner keeps it current ----------
+function cmdProject(args) {
+  ensureHome();
+  const sub = args._[1] || 'list';
+  const usage = 'desk project list | show <id> | set <id> --title … | row <id> <列> … | rm-row <id> <列>';
+  if (sub === 'list') {
+    for (const pj of listJson('projects')) console.log(`${pj.id}\t${pj.title}\t${(pj.rows || []).length} 列\t更新 ${pj.updatedAt || ''}`);
+    return;
+  }
+  if (!['show', 'set', 'row', 'rm-row'].includes(sub)) throw new UsageError(usage);
+  const pid = String(args._[2] || ''); checkId('大項目 id', pid);
+  const file = p('projects', `${pid}.json`);
+  if (sub === 'show') {
+    const pj = readJson(file); if (!pj) throw new UsageError(`找不到大項目 ${pid}`);
+    console.log(`${pj.title}（${pj.id}）`);
+    for (const r of pj.rows || []) console.log(`${r.id}\t${r.status || '-'}\t${r.title}\t現在：${r.now || ''}\t目標：${r.target || ''}\t負責：${(r.owner || []).join(',')}${r.blocker ? `\t卡住：${r.blocker}` : ''}`);
+    return;
+  }
+  const by = args.by ? String(args.by) : null; if (by) checkId('--by', by);
+  return withLock(p('locks', `project-${pid}.lock`), () => {
+    const pj = readJson(file) || { id: pid, title: '', rows: [], createdAt: nowIso() };
+    pj.rows = pj.rows || [];
+    if (sub === 'set') {
+      const title = textArg(args, 'title'); check('--title', title, LIMIT.projTitle, { required: !pj.title });
+      const isNew = !pj.title; if (title) pj.title = title;
+      pj.updatedAt = nowIso(); writeJson(file, pj); logEvent({ type: 'project-set', id: pid });
+      if (isNew) writeLog({ from: by || LEAD(), kind: 'board', topic: clip(pid, LIMIT.logTopic), text: `新的大項目進度表「${pj.title}」` });
+      console.log(`set ${pid}`); return;
+    }
+    if (!pj.title) throw new UsageError(`找不到大項目 ${pid}（先用 desk project set ${pid} --title …）`);
+    const rid = String(args._[3] || ''); checkId('列 id', rid);
+    const i = pj.rows.findIndex((r) => r.id === rid);
+    const topic = clip(`${pid}/${rid}`, LIMIT.logTopic);
+    if (sub === 'rm-row') {
+      if (i < 0) throw new UsageError(`${pid} 沒有 ${rid} 這一列`);
+      const [old] = pj.rows.splice(i, 1); pj.updatedAt = nowIso(); writeJson(file, pj);
+      logEvent({ type: 'project-row-removed', id: pid, row: old });
+      writeLog({ from: by || LEAD(), kind: 'board', topic, text: `大項目「${pj.title}」拿掉一列：${old.title}` });
+      console.log(`removed ${pid}/${rid}`); return;
+    }
+    const old = i >= 0 ? pj.rows[i] : {};
+    const row = { ...old, id: rid };
+    const fields = { title: ['--title', LIMIT.rowTitle], now: ['--now', LIMIT.rowNow], target: ['--target', LIMIT.rowTarget], blocker: ['--blocker', LIMIT.rowBlocker], status: ['--status', LIMIT.boardStatus] };
+    for (const [k, [flag, max]] of Object.entries(fields)) {
+      const v = textArg(args, flag.slice(2)); if (v === undefined) continue;
+      check(flag, v, max); if (v) row[k] = v; else delete row[k];
+    }
+    if (args['clear-blocker']) delete row.blocker;
+    if (args.owner !== undefined) { const o = args.owner === true ? [] : idList('--owner', args.owner); if (o.length) row.owner = o; else delete row.owner; }
+    if (!row.title) throw new UsageError('新的一列要有 --title');
+    const actor = by || (row.owner || [])[0] || LEAD(); checkId('--by', actor);
+    const changes = [];
+    for (const [k, name] of [['title', '項目'], ['status', '狀態'], ['now', '現在'], ['target', '目標'], ['blocker', '卡住']]) {
+      if ((old[k] || '') !== (row[k] || '')) changes.push(i >= 0 ? `${name}：${old[k] || '（空）'} → ${row[k] || '（空）'}` : `${name}：${row[k]}`);
+    }
+    if ((old.owner || []).join(',') !== (row.owner || []).join(',')) changes.push(`負責：${(row.owner || []).map(labelOf).join('、') || '（空）'}`);
+    if (!changes.length) { console.log(`${pid}/${rid}：沒有變動`); return; }
+    row.updatedAt = nowIso(); row.by = actor;
+    if (i >= 0) pj.rows[i] = row; else pj.rows.push(row);
+    pj.updatedAt = row.updatedAt; writeJson(file, pj);
+    logEvent({ type: 'project-row', id: pid, row: rid, by: actor });
+    touchSeen(actor);
+    writeLog({ from: actor, kind: 'board', topic, text: `大項目「${pj.title}」·${row.title}${i >= 0 ? '' : '（新的一列）'}${actor !== (row.owner || [])[0] && row.owner ? `（${actor} 更新）` : ''}\n${changes.join('\n')}` });
+    console.log(`set ${pid}/${rid}`);
+  }, { waitMs: 5000 });
+}
+
 // ---------- decisions ----------
 function decisionFile(id) { return p('decisions', `${id}.json`); }
 function cmdDecide(args) {
@@ -921,7 +989,7 @@ function stateForPage() {
     brand: (typeof brand === 'string' && brand.trim()) || 'desk',
   };
   const listening = [...listeners()];
-  return { now: nowIso(), owner: OWNER(), ui, listening, unplaced, running, seen: readSeen(), rules: Array.isArray(config().rules) ? config().rules.map(String) : [], groups: config().groups || null, groupFromTmux: config().groupFromTmux || null, org: org(), asks, answers, delivered, deliveredTo, lastDelivery, board: listJson('board'), decisions };
+  return { now: nowIso(), owner: OWNER(), ui, listening, unplaced, running, seen: readSeen(), rules: Array.isArray(config().rules) ? config().rules.map(String) : [], groups: config().groups || null, groupFromTmux: config().groupFromTmux || null, org: org(), asks, answers, delivered, deliveredTo, lastDelivery, board: listJson('board'), projects: listJson('projects'), decisions };
 }
 // Pasted images: server-named files under images/, raster types only (no SVG), checked by magic bytes.
 const IMG_ID_RE = /^\d{8}-[0-9a-f]{12}\.(png|jpg|webp|gif)$/;
@@ -987,7 +1055,7 @@ function serve(args) {
   const notify = () => { scheduleExport(); if (pending) return; pending = setTimeout(() => { pending = null; for (const c of clients) { try { c.write('event: changed\ndata: 1\n\n'); } catch {} } }, 200); };
   // Only real content changes reach the page: temp files, locks and waiters' cursors are ignored (they changed every few seconds).
   const relevant = (name) => !name || !/(\.tmp|\.lock)$|^watch-/.test(String(name));
-  for (const d of ['asks', 'answers', 'board', 'decisions', 'deliveries', 'log', 'messages']) { try { fs.mkdirSync(p(d), { recursive: true }); fs.watch(p(d), (ev, name) => { if (relevant(name)) notify(); }); } catch {} }
+  for (const d of ['asks', 'answers', 'board', 'projects', 'decisions', 'deliveries', 'log', 'messages']) { try { fs.mkdirSync(p(d), { recursive: true }); fs.watch(p(d), (ev, name) => { if (relevant(name)) notify(); }); } catch {} }
   try { fs.watch(HOME, (ev, name) => { if (name === 'org.json' || name === 'events.jsonl') notify(); }); } catch {}
   setInterval(() => { for (const c of clients) { try { c.write(': ping\n\n'); } catch {} } }, 25000);
   const backupTick = () => {
@@ -1279,6 +1347,10 @@ function exportMarkdown(outDir) {
   const esc = (x) => String(x || '').replace(/\|/g, '／').replace(/\n/g, ' ');
   let b = head('board set') + '# 看板（desk）\n\n| 卡片 | 負責 | 狀態 | 現在 | 下一步 | 等 | 更新 |\n|---|---|---|---|---|---|---|\n';
   for (const c of cards) b += `| ${esc(c.title)} | ${esc(c.owner)} | ${esc(c.status)} | ${esc(c.now)} | ${esc(c.next)} | ${esc([c.waitingOn, ...(c.waitsOn || [])].filter(Boolean).join('、'))} | ${esc(String(c.updatedAt || '').slice(5, 16).replace('T', ' '))} |\n`;
+  for (const pj of listJson('projects')) {
+    b += `\n## 大項目：${esc(pj.title)}\n\n| 項目 | 狀態 | 現在 | 目標 | 負責 | 卡住 | 更新 |\n|---|---|---|---|---|---|---|\n`;
+    for (const r of pj.rows || []) b += `| ${esc(r.title)} | ${esc(r.status)} | ${esc(r.now)} | ${esc(r.target)} | ${esc((r.owner || []).join('、'))} | ${esc(r.blocker)} | ${esc(String(r.updatedAt || '').slice(5, 16).replace('T', ' '))} |\n`;
+  }
   fs.writeFileSync(path.join(outDir, 'board.md'), b);
   // decisions
   const decs = listJson('decisions').sort((a, b2) => b2.num - a.num);
@@ -1652,6 +1724,8 @@ const HELP = `desk — 決策台（本機）
   desk close <askId> --outcome "…"
   desk list [--open] [--from id]
   desk board list | set <id> --owner id --title … --now … [--next …] [--waiting …] [--waits-on askId,…] [--status …] [--by 你的 id] | rm <id>
+  desk project list | show <id> | set <id> --title …   大項目進度表（一個功能一列）
+  desk project row <id> <列> [--title …] [--now …] [--target …] [--owner id,id] [--blocker …|--clear-blocker] [--status 完成|進行|等待] [--by 你的 id] | rm-row <id> <列>
   desk decide D-12 --title … --words … [--point …]×≤3 [--where …] [--supersedes D-x] [--partly-supersedes D-y]
   desk decision list | supersede D-x --by D-y [--partial] | reactivate D-x | note D-x --text …
   desk log --from <id> [--topic …] (--text … | --text-file f | --stdin)   寫一筆日誌（≤3000 字）
@@ -1677,6 +1751,7 @@ async function main() {
       case 'notify': return cmdNotify(args);
       case 'list': return cmdList(args);
       case 'board': return cmdBoard(args);
+      case 'project': return cmdProject(args);
       case 'decide': return cmdDecide(args);
       case 'decision': return cmdDecision(args);
       case 'org': return cmdOrg(args);

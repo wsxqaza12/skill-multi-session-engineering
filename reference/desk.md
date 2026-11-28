@@ -61,6 +61,7 @@ desk backup --setup <私人 git repo 的 clone 資料夾>   # 每小時自動備
    desk board set <卡id> --owner api --status 進行 --title "…" --now "一行" --next "一行" [--waiting "…"] [--waits-on <題目id>]
    ```
    有字數上限；舊值會自動記進日誌。替別人改卡時加 `--by <你的id>`。
+7. **大項目進度表**：跨好幾條線的大工作（例如整個換新核心），一個功能一列，放在看板最上面。主控開表：`desk project set <id> --title …`；每一列由負責的 session 自己更新：`desk project row <id> <列> --now … --target … --blocker … --status 完成|進行|等待 --by <你的id>`（`--clear-blocker` 清掉卡住）。延誤或卡住一發生就改，owner 打開看板就看得到；頁面連結是 `#board/<id>`。
 7. **日誌**：`desk log --from <你的id> --topic … --stdin <<'EOF' … EOF`，每筆 ≤3000 字。提問、回覆、看板變動、新決定都會自動記錄。
 8. **決定**（只有主控記）：`desk decide D-12 --title … --words "owner 的原話" --point … [--supersedes D-x] [--partly-supersedes D-y]`。查詢用 `desk decision list` 或頁面上的「決定」。
 9. **盯動態**（主控用）：`desk watch --as <你的id> --not-from <你的id> --digest 30` 只在有提問、回覆、新決定、owner 寫的東西、或有人寫 `@<你的id>` 時立刻叫醒你；看板和一般日誌每 30 分鐘一起送一次。不加 `--digest` 的話，任何人改看板都會叫醒你，很耗用量。第一次先跑一次 `--init`；用完也要重新跑。

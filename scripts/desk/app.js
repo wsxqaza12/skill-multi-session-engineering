@@ -65,6 +65,7 @@
     S.view = VIEWS.includes(base) ? base : 'home';
     if (S.view === 'org' && arg) { try { selectTalk(decodeURIComponent(arg), true); } catch (e) {} }
     if (S.view === 'org') loadConvos();
+    if (S.view === 'board' && arg) { S.scrollProj = decodeURIComponent(arg); setTimeout(scrollToProject, 80); }
     for (const name of VIEWS) $('view-' + name).hidden = name !== S.view;
     for (const a of document.querySelectorAll('.nav')) { if (a.dataset.view === S.view) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); }
     if (S.view === 'log' && !L.loaded) loadLog(false);
@@ -317,8 +318,45 @@
     }
   }
 
+  // ---------- big projects (one row per feature) ----------
+  const rowDone = (r) => (r.status || '') === '完成';
+  function scrollToProject() {
+    if (!S.scrollProj || S.view !== 'board') return;
+    const t = $('proj-' + S.scrollProj); if (!t) return;
+    S.scrollProj = null; t.scrollIntoView({ block: 'start' });
+  }
+  function renderProjects() {
+    const host = $('projects'); if (!host) return; host.textContent = '';
+    for (const pj of (S.data.projects || []).slice().sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))) {
+      const rows = pj.rows || [];
+      const sec = el('section', 'proj'); sec.id = 'proj-' + pj.id;
+      const head = el('div', 'proj-head');
+      const h = el('h3'); const a = el('a', null, pj.title); a.href = '#board/' + encodeURIComponent(pj.id); h.append(a);
+      head.append(h, el('span', 'proj-meta', rows.filter(rowDone).length + ' / ' + rows.length + ' 完成 · 更新 ' + fmt(pj.updatedAt)));
+      sec.append(head);
+      const tbl = el('div', 'ptable'); tbl.setAttribute('role', 'table'); tbl.setAttribute('aria-label', pj.title);
+      const hr = el('div', 'prow phead'); hr.setAttribute('role', 'row');
+      for (const t of ['項目', '現在', '目標', '負責', '卡住']) { const c = el('div', 'pc', t); c.setAttribute('role', 'columnheader'); hr.append(c); }
+      tbl.append(hr);
+      for (const r of rows) {
+        const done = rowDone(r); const blocked = !done && Boolean(r.blocker);
+        const tr = el('div', 'prow' + (done ? ' done' : '') + (blocked ? ' blocked' : '')); tr.setAttribute('role', 'row');
+        const cell = (k, labelText, v) => { const c = el('div', 'pc pc-' + k + (v ? '' : ' empty'), v || '—'); c.setAttribute('role', 'cell'); c.dataset.label = labelText; return c; };
+        const title = el('div', 'pc pc-title'); title.setAttribute('role', 'cell');
+        title.append(el('span', 'p-name', r.title));
+        if (r.status || blocked) title.append(el('span', 'p-status', blocked && !r.status ? '卡住' : r.status));
+        tr.append(title, cell('now', '現在', r.now), cell('target', '目標', r.target), cell('owner', '負責', (r.owner || []).map(short).join('、')), cell('blocker', '卡住', r.blocker));
+        tr.title = '更新 ' + fmt(r.updatedAt) + (r.by ? '（' + short(r.by) + '）' : '');
+        tbl.append(tr);
+      }
+      sec.append(tbl); host.append(sec);
+    }
+    scrollToProject();
+  }
+
   // ---------- board ----------
   function renderBoard() {
+    renderProjects();
     const host = $('board-cols'); host.textContent = '';
     const cards = S.data.board;
     const lineOf = (c) => (node(c.owner) || {}).line || 'other';
