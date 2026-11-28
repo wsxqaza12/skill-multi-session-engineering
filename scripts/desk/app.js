@@ -338,7 +338,18 @@
       const hr = el('div', 'prow phead'); hr.setAttribute('role', 'row');
       for (const t of ['項目', '現在', '目標', '負責', '卡住']) { const c = el('div', 'pc', t); c.setAttribute('role', 'columnheader'); hr.append(c); }
       tbl.append(hr);
-      for (const r of rows) {
+      const secs = pj.sections || [];
+      const known = new Set(secs.map((x) => x.id));
+      const groups = [[null, rows.filter((r) => !r.section || !known.has(r.section))]].concat(secs.map((x) => [x, rows.filter((r) => r.section === x.id)]));
+      for (const [sec, list] of groups) {
+        if (sec) {
+          const sh = el('div', 'prow psec'); sh.setAttribute('role', 'row');
+          const c = el('div', 'pc'); c.setAttribute('role', 'rowheader'); c.append(el('span', 'psec-title', sec.title));
+          const n = list.filter(rowDone).length; if (list.length) c.append(el('span', 'psec-count', n + ' / ' + list.length));
+          sh.append(c); tbl.append(sh);
+          if (!list.length) { const e = el('div', 'prow pempty'); e.setAttribute('role', 'row'); const ec = el('div', 'pc', '還沒填' + ((sec.owner || []).length ? '（由 ' + sec.owner.map(short).join('、') + ' 填）' : '')); ec.setAttribute('role', 'cell'); e.append(ec); tbl.append(e); }
+        }
+      for (const r of list) {
         const done = rowDone(r); const blocked = !done && Boolean(r.blocker);
         const tr = el('div', 'prow' + (done ? ' done' : '') + (blocked ? ' blocked' : '')); tr.setAttribute('role', 'row');
         const cell = (k, labelText, v) => { const c = el('div', 'pc pc-' + k + (v ? '' : ' empty'), v || '—'); c.setAttribute('role', 'cell'); c.dataset.label = labelText; return c; };
@@ -348,6 +359,7 @@
         tr.append(title, cell('now', '現在', r.now), cell('target', '目標', r.target), cell('owner', '負責', (r.owner || []).map(short).join('、')), cell('blocker', '卡住', r.blocker));
         tr.title = '更新 ' + fmt(r.updatedAt) + (r.by ? '（' + short(r.by) + '）' : '');
         tbl.append(tr);
+      }
       }
       sec.append(tbl); host.append(sec);
     }

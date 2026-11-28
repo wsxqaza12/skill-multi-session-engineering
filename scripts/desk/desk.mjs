@@ -21,7 +21,7 @@ const LIMIT = {
   askTitle: 60, askContext: 2000, optionKey: 20, optionLabel: 30, optionNote: 80, options: 6, recommendText: 300,
   answerText: 2000, outcome: 300,
   boardTitle: 40, boardNow: 80, boardNext: 80, boardWaiting: 30, boardStatus: 10, owner: 20,
-  projTitle: 40, rowTitle: 30, rowNow: 120, rowTarget: 40, rowBlocker: 100,
+  projTitle: 40, sectionTitle: 30, rowTitle: 30, rowNow: 120, rowTarget: 40, rowBlocker: 100,
   decisionTitle: 60, decisionWords: 2000, decisionPoint: 140, decisionPoints: 3,
   nodeNow: 80, nodeName: 30, nodeTmux: 40,
   logText: 3000, logTopic: 30, messageText: 4000,
@@ -488,18 +488,20 @@ function cmdBoard(args) {
 function cmdProject(args) {
   ensureHome();
   const sub = args._[1] || 'list';
-  const usage = 'desk project list | show <id> | set <id> --title … | row <id> <列> … | rm-row <id> <列>';
+  const usage = 'desk project list | show <id> [--section 區] | set <id> --title … | section <id> <區> --title … [--owner id,id] | row <id> <列> … [--section 區] | rm-row <id> <列>';
   if (sub === 'list') {
     for (const pj of listJson('projects')) console.log(`${pj.id}\t${pj.title}\t${(pj.rows || []).length} 列\t更新 ${pj.updatedAt || ''}`);
     return;
   }
-  if (!['show', 'set', 'row', 'rm-row'].includes(sub)) throw new UsageError(usage);
+  if (!['show', 'set', 'section', 'row', 'rm-row'].includes(sub)) throw new UsageError(usage);
   const pid = String(args._[2] || ''); checkId('大項目 id', pid);
   const file = p('projects', `${pid}.json`);
   if (sub === 'show') {
     const pj = readJson(file); if (!pj) throw new UsageError(`找不到大項目 ${pid}`);
-    console.log(`${pj.title}（${pj.id}）`);
-    for (const r of pj.rows || []) console.log(`${r.id}\t${r.status || '-'}\t${r.title}\t現在：${r.now || ''}\t目標：${r.target || ''}\t負責：${(r.owner || []).join(',')}${r.blocker ? `\t卡住：${r.blocker}` : ''}`);
+    const only = args.section ? String(args.section) : null;
+    console.log(`${pj.title}（${pj.id}）${only ? ` · 只看 ${only}` : ''}`);
+    const secTitle = Object.fromEntries((pj.sections || []).map((x) => [x.id, x.title]));
+    for (const r of (pj.rows || []).filter((x) => !only || x.section === only)) console.log(`${r.section ? `[${secTitle[r.section] || r.section}] ` : ''}` + `${r.id}\t${r.status || '-'}\t${r.title}\t現在：${r.now || ''}\t目標：${r.target || ''}\t負責：${(r.owner || []).join(',')}${r.blocker ? `\t卡住：${r.blocker}` : ''}`);
     return;
   }
   const by = args.by ? String(args.by) : null; if (by) checkId('--by', by);
@@ -514,6 +516,18 @@ function cmdProject(args) {
       console.log(`set ${pid}`); return;
     }
     if (!pj.title) throw new UsageError(`找不到大項目 ${pid}（先用 desk project set ${pid} --title …）`);
+    pj.sections = pj.sections || [];
+    if (sub === 'section') {
+      const sid = String(args._[3] || ''); checkId('區 id', sid);
+      const k = pj.sections.findIndex((x) => x.id === sid);
+      const sec = k >= 0 ? { ...pj.sections[k] } : { id: sid };
+      const title = textArg(args, 'title'); check('--title', title, LIMIT.sectionTitle, { required: k < 0 });
+      if (title) sec.title = title;
+      if (args.owner !== undefined) { const o = args.owner === true ? [] : idList('--owner', args.owner); if (o.length) sec.owner = o; else delete sec.owner; }
+      if (k >= 0) pj.sections[k] = sec; else pj.sections.push(sec);
+      pj.updatedAt = nowIso(); writeJson(file, pj); logEvent({ type: 'project-section', id: pid, section: sid });
+      console.log(`set ${pid} 區 ${sid}`); return;
+    }
     const rid = String(args._[3] || ''); checkId('列 id', rid);
     const i = pj.rows.findIndex((r) => r.id === rid);
     const topic = clip(`${pid}/${rid}`, LIMIT.logTopic);
@@ -533,10 +547,15 @@ function cmdProject(args) {
     }
     if (args['clear-blocker']) delete row.blocker;
     if (args.owner !== undefined) { const o = args.owner === true ? [] : idList('--owner', args.owner); if (o.length) row.owner = o; else delete row.owner; }
+    if (args.section !== undefined) {
+      const sid = args.section === true ? '' : String(args.section);
+      if (sid && !pj.sections.some((x) => x.id === sid)) throw new UsageError(`${pid} 沒有「${sid}」這一區（desk project show ${pid} 看有哪些區）`);
+      if (sid) row.section = sid; else delete row.section;
+    }
     if (!row.title) throw new UsageError('新的一列要有 --title');
     const actor = by || (row.owner || [])[0] || LEAD(); checkId('--by', actor);
     const changes = [];
-    for (const [k, name] of [['title', '項目'], ['status', '狀態'], ['now', '現在'], ['target', '目標'], ['blocker', '卡住']]) {
+    for (const [k, name] of [['section', '區'], ['title', '項目'], ['status', '狀態'], ['now', '現在'], ['target', '目標'], ['blocker', '卡住']]) {
       if ((old[k] || '') !== (row[k] || '')) changes.push(i >= 0 ? `${name}：${old[k] || '（空）'} → ${row[k] || '（空）'}` : `${name}：${row[k]}`);
     }
     if ((old.owner || []).join(',') !== (row.owner || []).join(',')) changes.push(`負責：${(row.owner || []).map(labelOf).join('、') || '（空）'}`);
@@ -1349,7 +1368,8 @@ function exportMarkdown(outDir) {
   for (const c of cards) b += `| ${esc(c.title)} | ${esc(c.owner)} | ${esc(c.status)} | ${esc(c.now)} | ${esc(c.next)} | ${esc([c.waitingOn, ...(c.waitsOn || [])].filter(Boolean).join('、'))} | ${esc(String(c.updatedAt || '').slice(5, 16).replace('T', ' '))} |\n`;
   for (const pj of listJson('projects')) {
     b += `\n## 大項目：${esc(pj.title)}\n\n| 項目 | 狀態 | 現在 | 目標 | 負責 | 卡住 | 更新 |\n|---|---|---|---|---|---|---|\n`;
-    for (const r of pj.rows || []) b += `| ${esc(r.title)} | ${esc(r.status)} | ${esc(r.now)} | ${esc(r.target)} | ${esc((r.owner || []).join('、'))} | ${esc(r.blocker)} | ${esc(String(r.updatedAt || '').slice(5, 16).replace('T', ' '))} |\n`;
+    const secTitle = Object.fromEntries((pj.sections || []).map((x) => [x.id, x.title]));
+    for (const r of pj.rows || []) b += `| ${r.section ? `${esc(secTitle[r.section] || r.section)}：` : ''}${esc(r.title)} | ${esc(r.status)} | ${esc(r.now)} | ${esc(r.target)} | ${esc((r.owner || []).join('、'))} | ${esc(r.blocker)} | ${esc(String(r.updatedAt || '').slice(5, 16).replace('T', ' '))} |\n`;
   }
   fs.writeFileSync(path.join(outDir, 'board.md'), b);
   // decisions
@@ -1724,8 +1744,8 @@ const HELP = `desk — 決策台（本機）
   desk close <askId> --outcome "…"
   desk list [--open] [--from id]
   desk board list | set <id> --owner id --title … --now … [--next …] [--waiting …] [--waits-on askId,…] [--status …] [--by 你的 id] | rm <id>
-  desk project list | show <id> | set <id> --title …   大項目進度表（一個功能一列）
-  desk project row <id> <列> [--title …] [--now …] [--target …] [--owner id,id] [--blocker …|--clear-blocker] [--status 完成|進行|等待] [--by 你的 id] | rm-row <id> <列>
+  desk project list | show <id> [--section 區] | set <id> --title … | section <id> <區> --title … [--owner id,id]   大項目進度表（分區，一個功能一列）
+  desk project row <id> <列> [--title …] [--now …] [--target …] [--owner id,id] [--blocker …|--clear-blocker] [--status 完成|進行|等待] [--section 區] [--by 你的 id] | rm-row <id> <列>
   desk decide D-12 --title … --words … [--point …]×≤3 [--where …] [--supersedes D-x] [--partly-supersedes D-y]
   desk decision list | supersede D-x --by D-y [--partial] | reactivate D-x | note D-x --text …
   desk log --from <id> [--topic …] (--text … | --text-file f | --stdin)   寫一筆日誌（≤3000 字）
