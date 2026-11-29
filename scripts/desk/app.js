@@ -599,6 +599,16 @@
     }
     if (!C.list) host.append(el('p', 'note', '讀取對話中…'));
   }
+  // 全部 / 只看你跟它的來回: one switch for every session (remembered), always in the panel's top right.
+  function switchOnly(v) { if (C.only === v) return; setOnly(v); Object.assign(C, { pages: [], cursor: null, lower: null, sid: '', sig: '', dirty: true }); renderTalkPanel(); loadConvo(false); }
+  function onlySwitch() {
+    const g = el('div', 'seg-group'); g.setAttribute('role', 'group'); g.setAttribute('aria-label', '要看哪些對話');
+    for (const [v, txt, tip] of [[false, '全部', '它的所有對話，包括背景工作叫醒它的'], [true, '只看你跟它的來回', '只看你說的話（視窗和 desk 都算）和它回你的；每個 session 都套用，會記住']]) {
+      const b = el('button', 'seg' + (C.only === v ? ' on' : ''), txt); b.type = 'button'; b.title = tip; b.setAttribute('aria-pressed', String(C.only === v));
+      b.addEventListener('click', () => switchOnly(v)); g.append(b);
+    }
+    return g;
+  }
   function placeBox(n) {
     const box = el('div', 'place');
     const row = (k, v) => { if (!v) return; const d = el('div', 'place-row'); d.append(el('span', 'place-k', k), el('span', 'place-v', v)); box.append(d); };
@@ -632,7 +642,8 @@
     back.addEventListener('click', () => { C.sel = null; C.dirty = true; history.replaceState(null, '', '#org'); renderTalkList(); renderTalkPanel(); loadConvos(); });
     const sub = el('div', 'talk-sub');
     sub.append(el('span', null, (n && n.name) || ''), el('span', 'talk-state ' + (C.listening ? 'on' : 'off'), C.listening ? '在聽：你說的話幾秒內會送到' : '現在沒在聽：要等它下次掛上 desk wait 才收得到'));
-    head.append(back, el('h3', null, n ? (n.tmux || n.id) : C.sel), sub);
+    const title = el('div', 'talk-title'); title.append(el('h3', null, n ? (n.tmux || n.id) : C.sel), onlySwitch());
+    head.append(back, title, sub);
     host.append(head);
     if (n) host.append(placeBox(n));
     if (asks.length) {
@@ -647,20 +658,23 @@
     if (!C.pages.length && C.loading) host.append(el('p', 'note', '讀取中…'));
     if (C.none) host.append(el('p', 'note', '還接不到這個 session 的對話紀錄。它下次用 desk（例如掛上 desk wait）時就會接上。'));
     const turns = [].concat(...C.pages.map((pg) => pg.slice().reverse()));
-    if (turns.length) {
-      const bar = el('div', 'talk-filter'); bar.setAttribute('role', 'group'); bar.setAttribute('aria-label', '要看哪些對話');
-      for (const [v, txt] of [[false, '全部'], [true, '只看你跟它的來回（視窗＋desk）']]) {
-        const b = el('button', 'seg' + (C.only === v ? ' on' : ''), txt); b.type = 'button'; b.setAttribute('aria-pressed', String(C.only === v));
-        b.addEventListener('click', () => { if (C.only === v) return; setOnly(v); Object.assign(C, { pages: [], cursor: null, lower: null, sid: '', sig: '', dirty: true }); renderTalkPanel(); loadConvo(false); }); bar.append(b);
-      }
-      const lg = el('span', 'legend'); lg.append(el('i', 'sw desk'), '你從 desk 說', el('i', 'sw win'), '你在視窗說');
-      bar.append(lg); host.append(bar);
-    }
     const shown = C.only ? turns.filter((t) => t.you != null) : turns;
-    shown.forEach((t, i) => host.append(turnView(t, t === turns[0])));
-    if (C.only && !shown.length && turns.length) host.append(el('p', 'note', '目前讀到的這段沒有你說的話。按下面「看更早的對話」往前找，或切回「全部」。'));
-    if (C.cursor != null) {
-      const more = el('button', 'more-btn', C.loading ? '讀取中…' : '看更早的對話'); more.type = 'button'; more.disabled = C.loading;
+    if (shown.some((t) => t.you != null)) {
+      const lg = el('div', 'talk-legend'); lg.append('色條：', el('i', 'sw desk'), '你從 desk 說', el('i', 'sw win'), '你在視窗說'); host.append(lg);
+    }
+    shown.forEach((t) => host.append(turnView(t, t === shown[0])));
+    const loaded = C.pages.length > 0 && !C.err && !C.none;
+    const emptyOnly = C.only && loaded && !shown.length;
+    if (emptyOnly) {
+      const box = el('div', 'talk-none');
+      box.append(el('p', null, C.cursor != null ? '最近這段沒有你跟它的來回。' : '你還沒跟它說過話。'));
+      const acts = el('div', 'talk-none-acts');
+      if (C.cursor != null) { const go = el('button', 'text-btn', C.loading ? '讀取中…' : '往前找'); go.type = 'button'; go.disabled = C.loading; go.addEventListener('click', () => loadConvo(true)); acts.append(go); }
+      const all = el('button', 'text-btn', '看全部對話'); all.type = 'button'; all.addEventListener('click', () => switchOnly(false)); acts.append(all);
+      box.append(acts); host.append(box);
+    }
+    if (C.cursor != null && !emptyOnly) {
+      const more = el('button', 'more-btn', C.loading ? '讀取中…' : (C.only ? '看更早的來回' : '看更早的對話')); more.type = 'button'; more.disabled = C.loading;
       more.addEventListener('click', () => loadConvo(true)); host.append(more);
     }
     if (active) { const b = document.getElementById(active); if (b && b.tagName === 'TEXTAREA') { b.focus(); try { if (sel != null) b.setSelectionRange(sel, sel); } catch (e) {} } }
