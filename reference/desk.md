@@ -33,6 +33,8 @@ desk backup --setup <私人 git repo 的 clone 資料夾>   # 每小時自動備
 - 網址：頁面在 `http://desk.localhost:<port>/`（`desk open` 會直接開）。登入憑證只綁這個專用名稱，因為 127.0.0.1 和 localhost 的 cookie 會被同一台電腦上所有其他網頁服務收到；用舊網址打開會自動轉過去。瀏覽器不認得 `*.localhost` 時，用 `config.json` 的 `localName` 換成別的名稱。
 - 組織圖是一棵樹：每個人用 `desk org node <id> --parent <上級id> --note '一句備註'` 記上級。`config.json` 的 `rules` 是 owner 核准過的聯絡規則（字串陣列）。`desk org tree` 印出整張圖，`desk org me <id>` 印出自己的位置、整張圖和規則；開場的 `desk register` 也會印出這些，所以每個 session 一開工就知道自己向誰報告、可以找誰。
 - 頁面的「組織」：左邊是這棵樹，每張卡片寫著它現在在做什麼；點一張，右邊就是它的位置和對話，可以直接跟它說。
+  - 有問題在等 owner 的 session，卡片上寫「有 N 件問你」；點進去，問題排在對話上面，可以直接回覆。沒在跑的寫「沒在跑」。
+  - 對話裡 owner 自己說的話用色條標出（從 desk 送的、在視窗打的顏色不同），可以切「只看你跟它的對話」。沒選人時右邊列出「你最近的對話」。
 - 對話：讀 Claude Code 存在本機的對話紀錄（預設 `~/.claude/projects`，可用 `transcriptsDir` 改）。session 的 `desk register` 和 `desk wait` 會記下自己的 Claude session id，desk 就知道該讀哪一份。只顯示 owner 打的字和 session 的文字回覆。`readRoots`（例如 `["/home/me/my-repo*"]`，結尾 `*` 代表開頭相同的資料夾都算）決定哪些資料夾裡的 .md 或 .txt 可以在頁面上打開；沒設就不開任何檔案。`redact`（正規表示式字串陣列）可以加上專案自己的金鑰格式，讓它們在頁面上被遮掉。
 - 分組顯示用 `config.json` 的 `groups`（例如 `[{"key":"engine","label":"引擎"}]`）。選用：`discover` 列出要掃描的 tmux session，找出在跑但還沒登記的；`groupFromTmux` 把 tmux session 對應到分組。
 

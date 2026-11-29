@@ -935,6 +935,8 @@ function buildTurns(entries, msgs) {
   }
   return turns.filter((t) => t.you != null || t.replies.length);
 }
+// Markdown reply → one plain line for previews.
+function plainSnippet(text, n) { return clip(String(text || '').split('\n').filter((l) => !/^\s*(\|?\s*:?-{2,}[-|:\s]*|```.*|~~~.*)$/.test(l)).join(' ').replace(/[#*`>|]/g, ' ').replace(/\s+/g, ' ').trim(), n); }
 const convoSummaryCache = new Map();
 function convoSummary(n) {
   const f = transcriptFor(n); if (!f) return null;
@@ -945,7 +947,9 @@ function convoSummary(n) {
   try {
     const rc = readConvo(f, { want: 1e9, maxBytes: 4 * 1024 * 1024 }); const entries = rc ? rc.entries : [];
     const lastYou = [...entries].reverse().find((e) => e.kind === 'you'); const lastReply = [...entries].reverse().find((e) => e.kind === 'reply');
-    v = { at: st.mtime.toISOString(), you: lastYou ? clip(lastYou.text, 120) : null, youAt: lastYou?.at || null, reply: lastReply ? clip(lastReply.text.split('\n').filter((l) => !/^\s*(\|?\s*:?-{2,}[-|:\s]*|```.*|~~~.*)$/.test(l)).join(' ').replace(/[#*`>|]/g, ' ').replace(/\s+/g, ' ').trim(), 200) : null, replyAt: lastReply?.at || null };
+    let youReply = null; // the last reply inside the turn she started: its answer to her
+    for (let i = lastYou ? entries.lastIndexOf(lastYou) + 1 : entries.length; i < entries.length && entries[i].kind === 'reply'; i++) youReply = entries[i];
+    v = { at: st.mtime.toISOString(), you: lastYou ? clip(lastYou.text, 160) : null, youAt: lastYou?.at || null, reply: lastReply ? plainSnippet(lastReply.text, 200) : null, replyAt: lastReply?.at || null, youReply: youReply ? plainSnippet(youReply.text, 200) : null, youReplyAt: youReply?.at || null };
   } catch {}
   convoSummaryCache.set(n.id, { key, v });
   return v;
@@ -1147,8 +1151,13 @@ function serve(args) {
         res.write('event: hello\ndata: 1\n\n'); clients.add(res); req.on('close', () => clients.delete(res)); return;
       }
       if (req.method === 'GET' && url.pathname === '/api/convos') {
-        const lis = listeners(); const out = [];
-        for (const n of org().nodes) { if (n.line === 'root') continue; const v = convoSummary(n); out.push({ id: n.id, listening: lis.has(n.id), ...(v || { none: true }) }); }
+        const lis = listeners(); const out = []; const mine = {};
+        for (const m of listJson('messages')) { if (!m || !m.to || (mine[m.to] && String(mine[m.to].at) >= String(m.at))) continue; mine[m.to] = m; }
+        for (const n of org().nodes) {
+          if (n.line === 'root') continue; const v = convoSummary(n); const m = mine[n.id];
+          const desk = m ? { at: m.at, text: clip(String(m.text || ''), 160), images: (m.images || []).length, delivered: Boolean(deliveries(n.id)[`msg:${m.id}`]) } : null;
+          out.push({ id: n.id, listening: lis.has(n.id), ...(v || { none: true }), desk });
+        }
         return send(res, 200, { convos: out });
       }
       if (req.method === 'GET' && url.pathname.startsWith('/api/convo/')) {

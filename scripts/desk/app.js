@@ -64,6 +64,7 @@
     let [base, arg] = String(v || '').split('/'); if (base === 'talk') base = 'org'; // the old 對話 page now lives in 組織
     S.view = VIEWS.includes(base) ? base : 'home';
     if (S.view === 'org' && arg) { try { selectTalk(decodeURIComponent(arg), true); } catch (e) {} }
+    else if (S.view === 'org' && C.sel) { C.sel = null; C.dirty = true; if (S.data) { renderTalkList(); renderTalkPanel(); } }
     if (S.view === 'org') loadConvos();
     if (S.view === 'board' && arg) { S.scrollProj = decodeURIComponent(arg); setTimeout(scrollToProject, 80); }
     for (const name of VIEWS) $('view-' + name).hidden = name !== S.view;
@@ -163,7 +164,7 @@
     const tc = e.target && e.target.closest ? e.target.closest('.talk-compose') : null;
     if (tc) { e.preventDefault(); attachImages(talkKey(tc.dataset.talk), files); return; }
     const card = e.target && e.target.closest ? e.target.closest('article.ask') : null;
-    let a = card ? S.data.asks.find((x) => 'ask-' + x.id === card.id) : null;
+    let a = card ? S.data.asks.find((x) => x.id === card.dataset.ask) : null;
     if (!a) { const vis = openAsks(); if (vis.length === 1) a = vis[0]; }
     if (!a || askState(a) === 'closed' || (askState(a) === 'answered' && !S.editing[a.id])) return;
     e.preventDefault(); attachImages(a.id, files);
@@ -184,7 +185,8 @@
     } catch (e) { S.notes[a.id] = { err: true, text: '沒送出去：服務沒有回應。' }; }
     S.sending[a.id] = false; await refresh();
   }
-  function controls(a) {
+  function controls(a, where) {
+    const rid = (where === 'panel' ? 'preply-' : 'reply-') + a.id;
     const box = el('div', 'compose'); box.tabIndex = -1;
     box.addEventListener('dragover', (e) => { if (Array.from(e.dataTransfer.items || []).some((i) => i.kind === 'file')) { e.preventDefault(); box.classList.add('dragover'); } });
     box.addEventListener('dragleave', () => box.classList.remove('dragover'));
@@ -206,7 +208,7 @@
     const draft = loadDraft(a.id);
     const showText = S.compose[a.id] || Boolean(draft) || !(a.options || []).length;
     if (showText) {
-      const ta = el('textarea'); ta.id = 'reply-' + a.id; ta.placeholder = '想補充的話（可留空）'; ta.value = draft;
+      const ta = el('textarea'); ta.id = rid; ta.value = draft;
       ta.placeholder = '想補充的話（可留空）；也可以直接貼上圖片'; ta.setAttribute('aria-label', '回覆：' + a.title);
       ta.addEventListener('input', () => saveDraft(a.id, ta.value));
       box.append(ta);
@@ -218,16 +220,16 @@
     const pick = el('input'); pick.type = 'file'; pick.accept = IMG_OK.join(','); pick.multiple = true; pick.hidden = true;
     pick.addEventListener('change', () => { const f = Array.from(pick.files || []); if (f.length) attachImages(a.id, f); });
     const pb = el('button', 'text-btn', '＋ 附圖'); pb.type = 'button'; pb.title = '也可以直接 Ctrl+V 貼上，或把圖片拖進來'; pb.addEventListener('click', () => pick.click());
-    if (!showText) { const t = el('button', 'text-btn', '＋ 補充一句'); t.type = 'button'; t.addEventListener('click', () => { S.compose[a.id] = true; render(); const x = $('reply-' + a.id); if (x) x.focus(); }); row.append(t); }
+    if (!showText) { const t = el('button', 'text-btn', '＋ 補充一句'); t.type = 'button'; t.addEventListener('click', () => { S.compose[a.id] = true; render(); const x = $(rid); if (x) x.focus(); }); row.append(t); }
     row.append(pb, pick);
     if (ans) { const c = el('button', 'text-btn', '取消'); c.type = 'button'; c.addEventListener('click', () => { S.editing[a.id] = false; render(); }); row.append(c); }
     const n = S.notes[a.id]; if (n) row.append(el('span', 'note' + (n.err ? ' err' : ''), n.text));
     box.append(row);
     return box;
   }
-  function askCard(a, compact) {
+  function askCard(a, compact, where) {
     const st = askState(a); const ans = S.data.answers[a.id];
-    const card = el('article', 'ask ' + st); card.id = 'ask-' + a.id;
+    const card = el('article', 'ask ' + st); card.id = (where === 'panel' ? 'pask-' : 'ask-') + a.id; card.dataset.ask = a.id;
     const meta = el('div', 'ask-meta');
     meta.append(el('span', 'who', label(a.from)));
     if (!compact) meta.append(el('span', 'tag' + (a.kind === 'act' ? ' act' : ''), a.kind === 'act' ? '要你動手' : '要你決定'));
@@ -248,8 +250,11 @@
       return card;
     }
     if (a.context) {
-      const long = a.context.length > 110 || a.context.split('\n').length > 3;
-      card.append(el('div', 'ctx' + (S.ctxOpen[a.id] || !long ? ' open' : ''), a.context));
+      const long = a.context.length > 900 || a.context.split('\n').length > 18;
+      const folded = long && !S.ctxOpen[a.id];
+      const ctx = el('div', 'ctx' + (folded ? ' folded' : '')); ctx.append(renderMd(a.context));
+      if (folded) { ctx.title = '點一下看完整背景'; ctx.addEventListener('click', (e) => { if (e.target.closest('a, button')) return; S.ctxOpen[a.id] = true; render(); }); }
+      card.append(ctx);
       if (long) { const t = el('button', 'text-btn', S.ctxOpen[a.id] ? '收起背景' : '看完整背景'); t.type = 'button'; t.addEventListener('click', () => { S.ctxOpen[a.id] = !S.ctxOpen[a.id]; render(); }); card.append(t); }
     }
     if (a.recommendText || a.recommend) {
@@ -258,7 +263,7 @@
       rec.append(el('b', null, '建議' + (opt ? '：' + opt.label : '')), el('span', null, a.recommendText || ''));
       card.append(rec);
     }
-    card.append(controls(a));
+    card.append(controls(a, where));
     return card;
   }
   function renderHome() {
@@ -476,12 +481,14 @@
 
 
   // ---------- talk: conversations with each session ----------
-  const C = { list: null, sel: null, pages: [], cursor: null, lower: null, sid: '', listening: false, none: false, loading: false, err: '', open: {}, busyList: false, dirty: true, sig: '' };
+  const C = { list: null, sel: null, pages: [], cursor: null, lower: null, sid: '', listening: false, none: false, loading: false, err: '', open: {}, busyList: false, dirty: true, sig: '', askSig: '', recentSig: '', moreRecent: false, only: false };
+  try { C.only = localStorage.getItem('desk-talk-only') === '1'; } catch (e) {}
+  const setOnly = (v) => { C.only = Boolean(v); try { localStorage.setItem('desk-talk-only', C.only ? '1' : '0'); } catch (e) {} };
   const talkKey = (id) => 'talk:' + id;
   async function loadConvos() {
     if (C.busyList || !S.data) return; C.busyList = true;
     try { const r = await fetch('/api/convos', { cache: 'no-store' }); if (r.ok) C.list = (await r.json()).convos || []; } catch (e) {}
-    C.busyList = false; if (userBusy()) { if (!U.deferred) { U.deferred = true; setTimeout(() => { U.deferred = false; bgRender(); }, 700); } } else renderTalkList();
+    C.busyList = false; if (userBusy()) { if (!U.deferred) { U.deferred = true; setTimeout(() => { U.deferred = false; bgRender(); }, 700); } } else { renderTalkList(); renderTalkPanel(); }
   }
   async function loadConvo(more, bg) {
     if (!C.sel || C.loading) return;
@@ -509,6 +516,44 @@
     renderTalkList(); renderTalkPanel(); loadConvo(false);
     const p = $('talk-panel'); if (p && window.matchMedia('(max-width: 1100px)').matches) window.scrollTo(0, 0);
   }
+  // A session's open questions, plus ones answered in the last 15 minutes (so a reply sent here stays visible with its delivery state).
+  function panelAsks(id) {
+    const now = Date.now();
+    return S.data.asks.filter((a) => a.from === id && (askState(a) === 'open' || (askState(a) === 'answered' && now - new Date((S.data.answers[a.id] || {}).at || 0).getTime() < 15 * 60000)))
+      .sort((x, y) => String(x.createdAt).localeCompare(String(y.createdAt)));
+  }
+  // Her latest words to each session (typed in its window, or sent from the desk), newest first.
+  function recentTalks() {
+    const out = [];
+    for (const c of C.list || []) {
+      const n = node(c.id); if (!n) continue;
+      const win = c.you && c.youAt ? { at: c.youAt, text: c.you, via: 'win', reply: c.youReply || '', replyAt: c.youReplyAt || null } : null;
+      const dk = c.desk ? { at: c.desk.at, text: c.desk.text || (c.desk.images ? '（附圖 ' + c.desk.images + ' 張）' : ''), via: 'desk', delivered: c.desk.delivered } : null;
+      const pick = win && dk ? (Date.parse(win.at) >= Date.parse(dk.at) ? win : dk) : (win || dk);
+      if (pick && Date.now() - Date.parse(pick.at) < 14 * 86400000) out.push({ id: c.id, ...pick });
+    }
+    return out.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+  }
+  function renderRecent(host) {
+    const head = el('div', 'talk-head'); head.append(el('h3', null, '你最近的對話'), el('div', 'talk-sub', '你最近跟每個 session 說的最後一句（14 天內）。點一下就打開那段對話，只看你們的來回。'));
+    host.append(head);
+    if (!C.list) { host.append(el('p', 'note', '讀取對話中…')); return; }
+    const all = recentTalks();
+    if (!all.length) { host.append(el('div', 'talk-empty', '最近 14 天沒有對話。從左邊選一個 session 跟它說。')); return; }
+    const list = el('div', 'recent');
+    const limit = C.moreRecent ? 30 : (window.matchMedia('(max-width: 1100px)').matches ? 3 : 8); // on a phone the list sits above the tree
+    for (const r of all.slice(0, limit)) {
+      const b = el('button', 'recent-row ' + r.via); b.type = 'button';
+      const top = el('span', 'rr-top'); top.append(el('span', 'rr-name', winOf((node(r.id) || {}).tmux) || r.id), el('span', 'rr-via', r.via === 'desk' ? '從 desk' : '在視窗'), el('span', 'ti-time', fmt(r.at)));
+      b.append(top, el('span', 'rr-you', r.text || ''));
+      if (r.via === 'win') b.append(el('span', 'rr-reply' + (r.reply ? '' : ' none'), r.reply ? '它回：' + r.reply : '還沒有文字回覆'));
+      else b.append(el('span', 'rr-reply none', r.delivered ? '已送到，回覆在對話裡' : '還沒送到：它下次掛上 desk wait 時會收到'));
+      b.addEventListener('click', () => { setOnly(true); selectTalk(r.id); });
+      list.append(b);
+    }
+    host.append(list);
+    if (all.length > limit || C.moreRecent) { const m = el('button', 'text-btn', C.moreRecent ? '收起' : '看更多（共 ' + all.length + ' 個）'); m.type = 'button'; m.addEventListener('click', () => { C.moreRecent = !C.moreRecent; C.dirty = true; renderTalkPanel(); }); host.append(m); }
+  }
   // The org chart: a tree from the owner down (parent links), each card showing what that session is doing now.
   function renderTalkList() {
     const host = $('talk-list'); if (!host || !S.data) return; host.textContent = '';
@@ -520,16 +565,22 @@
     const card = (n) => {
       const c = by[n.id] || {}; const w = waitingFor(n.id);
       const live = c.listening || (S.data.listening || []).includes(n.id);
-      const up = running.has(norm(n.tmux)) || seenRecently(n.id);
+      const up = live || running.has(norm(n.tmux)) || seenRecently(n.id); // a waiter on the desk means it is alive
       const b = el('button', 'oc' + (C.sel === n.id ? ' selected' : '') + (w ? ' waiting' : '') + (!up ? ' idle' : '')); b.type = 'button';
       const top = el('span', 'oc-top'); top.append(el('span', 'oc-name', winOf(n.tmux) || n.id));
       if (live) top.append(el('span', 'ti-live', '在聽'));
-      if (w) top.append(el('span', 'oc-count', String(w)));
       top.append(el('span', 'ti-time', fmt(c.replyAt || c.at)));
       b.append(top, el('span', 'oc-role', n.name || ''));
+      if (w || !up) {
+        const flags = el('span', 'oc-flags');
+        if (w) flags.append(el('span', 'oc-flag ask', '有 ' + w + ' 件問你'));
+        if (!up) flags.append(el('span', 'oc-flag off', '沒在跑'));
+        b.append(flags);
+      }
       if (n.now) b.append(el('span', 'oc-now', n.now));
       b.title = [n.tmux || n.id, n.name, n.note, !up && '現在沒在跑'].filter(Boolean).join('\n');
       b.setAttribute('aria-current', String(C.sel === n.id));
+      b.setAttribute('aria-label', (winOf(n.tmux) || n.id) + (w ? '，有 ' + w + ' 件問你' : '') + (!up ? '，沒在跑' : ''));
       b.addEventListener('click', () => selectTalk(n.id));
       return b;
     };
@@ -567,25 +618,48 @@
   function renderTalkPanel() {
     const host = $('talk-panel'); if (!host || !S.data) return;
     $('talk-wrap').classList.toggle('has-sel', Boolean(C.sel));
+    const asks = C.sel ? panelAsks(C.sel) : [];
+    const askSig = JSON.stringify(asks.map((a) => [a.id, askState(a), S.data.answers[a.id] && S.data.answers[a.id].rev, S.picks[a.id], S.compose[a.id], S.editing[a.id], S.notes[a.id], S.sending[a.id], S.images[a.id], S.ctxOpen[a.id], (S.data.deliveredTo || {})[a.id]]));
+    if (askSig !== C.askSig) { C.askSig = askSig; C.dirty = true; }
+    if (!C.sel) { const rs = JSON.stringify([Boolean(C.list), recentTalks().map((r) => [r.id, r.at, r.text, r.reply, r.delivered]), C.moreRecent]); if (rs !== C.recentSig) { C.recentSig = rs; C.dirty = true; } }
     if (!C.dirty) return; C.dirty = false;
     const active = document.activeElement && document.activeElement.id; const sel = active && document.activeElement.selectionStart;
     host.textContent = '';
-    if (!C.sel) { host.append(el('div', 'talk-empty', '從左邊選一個 session。')); return; }
+    if (!C.sel) { renderRecent(host); return; }
     const n = node(C.sel);
     const head = el('div', 'talk-head');
-    const back = el('button', 'text-btn talk-back', '← 組織圖'); back.type = 'button';
-    back.addEventListener('click', () => { C.sel = null; C.dirty = true; history.replaceState(null, '', '#org'); renderTalkList(); renderTalkPanel(); });
+    const back = el('button', 'text-btn talk-back', '← 你最近的對話'); back.type = 'button';
+    back.addEventListener('click', () => { C.sel = null; C.dirty = true; history.replaceState(null, '', '#org'); renderTalkList(); renderTalkPanel(); loadConvos(); });
     const sub = el('div', 'talk-sub');
     sub.append(el('span', null, (n && n.name) || ''), el('span', 'talk-state ' + (C.listening ? 'on' : 'off'), C.listening ? '在聽：你說的話幾秒內會送到' : '現在沒在聽：要等它下次掛上 desk wait 才收得到'));
     head.append(back, el('h3', null, n ? (n.tmux || n.id) : C.sel), sub);
     host.append(head);
     if (n) host.append(placeBox(n));
+    if (asks.length) {
+      const sec = el('section', 'panel-asks'); sec.setAttribute('aria-label', '它問你的事');
+      const open = asks.filter((a) => askState(a) === 'open').length;
+      sec.append(el('h4', 'panel-h', open ? '它在等你回覆（' + open + ' 件）' : '你剛回覆的'));
+      asks.forEach((a) => sec.append(askCard(a, false, 'panel')));
+      host.append(sec);
+    }
     host.append(talkCompose(C.sel));
     if (C.err) host.append(el('p', 'note err', C.err));
     if (!C.pages.length && C.loading) host.append(el('p', 'note', '讀取中…'));
     if (C.none) host.append(el('p', 'note', '還接不到這個 session 的對話紀錄。它下次用 desk（例如掛上 desk wait）時就會接上。'));
     const turns = [].concat(...C.pages.map((pg) => pg.slice().reverse()));
-    turns.forEach((t, i) => host.append(turnView(t, i === 0)));
+    const mineCount = turns.filter((t) => t.you != null).length;
+    if (turns.length) {
+      const bar = el('div', 'talk-filter'); bar.setAttribute('role', 'group'); bar.setAttribute('aria-label', '要看哪些對話');
+      for (const [v, txt] of [[false, '全部'], [true, '只看你跟它的對話（' + mineCount + '）']]) {
+        const b = el('button', 'seg' + (C.only === v ? ' on' : ''), txt); b.type = 'button'; b.setAttribute('aria-pressed', String(C.only === v));
+        b.addEventListener('click', () => { setOnly(v); C.dirty = true; renderTalkPanel(); }); bar.append(b);
+      }
+      const lg = el('span', 'legend'); lg.append(el('i', 'sw desk'), '你從 desk 說', el('i', 'sw win'), '你在視窗說');
+      bar.append(lg); host.append(bar);
+    }
+    const shown = C.only ? turns.filter((t) => t.you != null) : turns;
+    shown.forEach((t, i) => host.append(turnView(t, t === turns[0])));
+    if (C.only && !shown.length && turns.length) host.append(el('p', 'note', '目前讀到的這段沒有你說的話。按下面「看更早的對話」往前找，或切回「全部」。'));
     if (C.cursor != null) {
       const more = el('button', 'more-btn', C.loading ? '讀取中…' : '看更早的對話'); more.type = 'button'; more.disabled = C.loading;
       more.addEventListener('click', () => loadConvo(true)); host.append(more);
@@ -594,10 +668,11 @@
   }
   function turnView(t, latest) {
     const key = t.at + '|' + (t.msgId || '');
-    const box = el('article', 'turn' + (latest ? ' latest' : ''));
+    const mine = t.you != null; const desk = t.source === 'desk';
+    const box = el('article', 'turn' + (latest ? ' latest' : '') + (mine ? ' mine' + (desk ? ' desk' : ' win') : ' auto'));
     const meta = el('div', 'turn-meta'); meta.append(el('span', 'time', fmt(t.at)));
-    if (t.you != null) meta.append(el('span', 'who', t.source === 'desk' ? '你從 desk 說' : '你說'));
-    else meta.append(el('span', 'who trig', t.trigger || ''));
+    if (mine) meta.append(el('span', 'who', desk ? '你從 desk 說' : '你在視窗說'));
+    else meta.append(el('span', 'who trig', t.trigger ? '自動：' + t.trigger : '自動'));
     if (t.source === 'desk') meta.append(el('span', 'tag ' + (t.delivered ? 'ok' : 'pending'), t.delivered ? '已送達' : '還沒送到'));
     box.append(meta);
     if (t.you != null) {
@@ -608,7 +683,7 @@
     if (!replies.length) { box.append(el('div', 'turn-wait', t.source === 'desk' ? '還沒有回覆' : '（沒有文字回覆）')); return box; }
     const open = latest || C.open[key];
     const rep = el('div', 'turn-reply');
-    rep.append(el('div', 'reply-label', replies.length > 1 ? '它的回覆（最後一段）' : '它的回覆'));
+    rep.append(el('div', 'reply-label', (mine ? '它回你' : '它的回覆') + (replies.length > 1 ? '（最後一段）' : '')));
     const md = renderMd(replies[replies.length - 1].text);
     if (!open) { md.classList.add('clamped'); md.title = '點一下展開'; md.addEventListener('click', (e) => { if (e.target.closest('a, button')) return; C.open[key] = true; C.dirty = true; renderTalkPanel(); }); }
     rep.append(md); box.append(rep);
@@ -655,7 +730,7 @@
       if (!r.ok) S.notes[key] = { err: true, text: j.message || ('沒送出去（' + r.status + '）。') };
       else { saveDraft(key, ''); S.images[key] = []; S.notes[key] = { text: j.listening ? '送出了，它幾秒內會收到。' : '送出了。它現在沒在聽，下次掛上 desk wait 時會收到。' }; }
     } catch (e) { S.notes[key] = { err: true, text: '沒送出去：服務沒有回應。' }; }
-    S.sending[key] = false; C.sig = ''; C.dirty = true; await loadConvo(false);
+    S.sending[key] = false; C.sig = ''; C.dirty = true; await loadConvo(false); loadConvos();
   }
   // Markdown → DOM (no innerHTML). Paths to .md/.txt files open in the file viewer.
   const INLINE_SRC = '(`[^`\\n]{1,500}`)|(\\*\\*[^*\\n]{1,500}?\\*\\*)|\\[([^\\]\\n]{1,300})\\]\\((https?:\\/\\/[^)\\s]{1,500})\\)|(https?:\\/\\/[^\\s<>)）」』，。]{1,500})(?![^\\s<>)）」』，。])|(?<![\\w.~\\-\\/])((?:\\/[\\w.@+\\-\\u3400-\\u9fff]{1,120}){1,24}\\.(?:md|markdown|txt))(?![\\w])';
