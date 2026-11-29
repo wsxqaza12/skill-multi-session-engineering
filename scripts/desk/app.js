@@ -495,7 +495,7 @@
     const id = C.sel; C.loading = true; if (more) { C.dirty = true; renderTalkPanel(); }
     try {
       // Older pages are tied to the same transcript (sid) and share one time boundary (until = the newer page's lower).
-      const q = more && C.cursor != null ? '?before=' + encodeURIComponent(C.cursor) + (C.lower != null ? '&until=' + encodeURIComponent(C.lower) : '') + (C.sid ? '&sid=' + encodeURIComponent(C.sid) : '') : '';
+      const q = (more && C.cursor != null ? '?before=' + encodeURIComponent(C.cursor) + (C.lower != null ? '&until=' + encodeURIComponent(C.lower) : '') + (C.sid ? '&sid=' + encodeURIComponent(C.sid) : '') : '?') + (C.only ? '&mine=1' : '');
       const r = await fetch('/api/convo/' + encodeURIComponent(id) + q, { cache: 'no-store' });
       const j = await r.json().catch(() => ({}));
       if (id !== C.sel) { C.loading = false; return; }
@@ -647,12 +647,11 @@
     if (!C.pages.length && C.loading) host.append(el('p', 'note', '讀取中…'));
     if (C.none) host.append(el('p', 'note', '還接不到這個 session 的對話紀錄。它下次用 desk（例如掛上 desk wait）時就會接上。'));
     const turns = [].concat(...C.pages.map((pg) => pg.slice().reverse()));
-    const mineCount = turns.filter((t) => t.you != null).length;
     if (turns.length) {
       const bar = el('div', 'talk-filter'); bar.setAttribute('role', 'group'); bar.setAttribute('aria-label', '要看哪些對話');
-      for (const [v, txt] of [[false, '全部'], [true, '只看你跟它的對話（' + mineCount + '）']]) {
+      for (const [v, txt] of [[false, '全部'], [true, '只看你跟它的來回（視窗＋desk）']]) {
         const b = el('button', 'seg' + (C.only === v ? ' on' : ''), txt); b.type = 'button'; b.setAttribute('aria-pressed', String(C.only === v));
-        b.addEventListener('click', () => { setOnly(v); C.dirty = true; renderTalkPanel(); }); bar.append(b);
+        b.addEventListener('click', () => { if (C.only === v) return; setOnly(v); Object.assign(C, { pages: [], cursor: null, lower: null, sid: '', sig: '', dirty: true }); renderTalkPanel(); loadConvo(false); }); bar.append(b);
       }
       const lg = el('span', 'legend'); lg.append(el('i', 'sw desk'), '你從 desk 說', el('i', 'sw win'), '你在視窗說');
       bar.append(lg); host.append(bar);

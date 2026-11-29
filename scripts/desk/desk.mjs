@@ -844,6 +844,19 @@ function readFd(fd, size) { const buf = Buffer.alloc(size); let off = 0; while (
 function convoEntry(d) {
   if (!d || d.isSidechain || d.isMeta || d.isCompactSummary || d.isApiErrorMessage) return null;
   const at = String(d.timestamp || '');
+  // Words she typed while the session was busy are stored as a queued command, not as a user message.
+  if (d.type === 'attachment') {
+    const a = d.attachment || {};
+    if (a.type !== 'queued_command' || !a.origin || a.origin.kind !== 'human') return null;
+    let parts = []; let images = 0;
+    if (typeof a.prompt === 'string') parts = [a.prompt];
+    else if (Array.isArray(a.prompt)) { for (const b of a.prompt) { if (b && b.type === 'text') parts.push(b.text || ''); if (b && b.type === 'image') images++; } }
+    let t = parts.join('\n').replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '');
+    let marks = 0; t = t.replace(/\[Image(?: #\d+)?(?:: source: [^\]]*)?\]/g, () => { marks++; return ''; }); images = Math.max(images, marks);
+    t = t.replace(/<pasted_content[^>]*>\n?/g, '').replace(/\n?<\/pasted_content[^>]*>/g, '').trim();
+    if ((!t && !images) || /^</.test(t)) return null;
+    return { kind: 'you', at: String(a.timestamp || at), text: clip(redact(t), 20000), images };
+  }
   if (d.type === 'assistant') {
     const blocks = Array.isArray(d.message?.content) ? d.message.content : [];
     const text = blocks.filter((b) => b && b.type === 'text').map((b) => b.text || '').join('\n').trim();
@@ -855,7 +868,7 @@ function convoEntry(d) {
   else if (Array.isArray(c)) { for (const b of c) { if (!b) continue; if (b.type === 'tool_result') return null; if (b.type === 'text') parts.push(b.text || ''); if (b.type === 'image') images++; } }
   else return null;
   let t = parts.join('\n').replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '');
-  let marks = 0; t = t.replace(/\[Image(?: #\d+)?: source: [^\]]*\]/g, () => { marks++; return ''; }); images = Math.max(images, marks);
+  let marks = 0; t = t.replace(/\[Image(?: #\d+)?(?:: source: [^\]]*)?\]/g, () => { marks++; return ''; }); images = Math.max(images, marks);
   t = t.replace(/<pasted_content[^>]*>\n?/g, '').replace(/\n?<\/pasted_content[^>]*>/g, '').trim();
   if (!t && !images) return null;
   if (t.startsWith('<task-notification')) {
@@ -875,7 +888,7 @@ function convoEntry(d) {
 // Read a transcript backwards from byte offset `before` until `want` turns are complete (or a byte budget).
 // Records over MAX_RECORD are skipped unparsed; the cursor always moves down, even inside one huge record.
 const MAX_RECORD = 4 * 1024 * 1024;
-function readConvo(file, { before = null, want = 8, maxBytes = 8 * 1024 * 1024 } = {}) {
+function readConvo(file, { before = null, want = 8, maxBytes = 8 * 1024 * 1024, mine = false } = {}) {
   const o = openContained(file, [{ prefix: false, path: canon(projectsDir()) }], { exts: ['.jsonl'], noFollow: true });
   if (!o || o.tooLarge) return null;
   const { fd, st } = o;
@@ -908,7 +921,7 @@ function readConvo(file, { before = null, want = 8, maxBytes = 8 * 1024 * 1024 }
       }
       firstChunk = false;
       entries = chunk.concat(entries); startOff = pos + cut;
-      const starts = entries.filter(isStart);
+      const starts = entries.filter(mine ? (e) => e.kind === 'you' : isStart);
       if (starts.length > want) { const keep = starts[starts.length - want]; entries = entries.filter((e) => e.off >= keep.off); startOff = keep.off; break; }
     }
     if (pos > 0 && startOff >= end0) startOff = pos; // budget ran out inside one long record: continue below it
@@ -1172,14 +1185,16 @@ function serve(args) {
         const beforeRaw = url.searchParams.get('before'); const untilRaw = url.searchParams.get('until'); const sidWanted = url.searchParams.get('sid');
         const until = untilRaw == null || untilRaw === '' ? null : Number(untilRaw);
         const f = transcriptFor(n);
-        const r = f ? readConvo(f, { before: beforeRaw == null ? null : Number(beforeRaw) }) : null;
+        const mine = url.searchParams.get('mine') === '1';
+        const keep = (ts) => (mine ? ts.filter((t) => t.you != null) : ts); // "only ours": her turns and the replies to them
+        const r = f ? readConvo(f, { before: beforeRaw == null ? null : Number(beforeRaw), ...(mine ? { want: 6, maxBytes: 12 * 1024 * 1024, mine: true } : {}) }) : null;
         if (sidWanted && (!r || r.sid !== sidWanted)) return send(res, 409, { error: 'changed', message: '這個 session 換了一份對話紀錄，重新讀取' });
         const inWin = (m, lower) => (lower == null || m.t >= lower) && (until == null || m.t < until);
-        if (!r) return send(res, 200, { id, none: true, listening: listeners().has(id), turns: buildTurns([], msgs.filter((m) => inWin(m, null))), cursor: null, lower: null });
+        if (!r) return send(res, 200, { id, none: true, listening: listeners().has(id), turns: keep(buildTurns([], msgs.filter((m) => inWin(m, null)))), cursor: null, lower: null });
         // Pages share one boundary: this page owns messages in [lower, until); the next older page gets until = this lower.
         const firstT = r.entries.length ? Date.parse(r.entries[0].at) : NaN;
         const lower = r.cursor == null ? null : (Number.isFinite(firstT) ? firstT : (until == null ? Number.MAX_SAFE_INTEGER : until));
-        return send(res, 200, { id, sid: r.sid, listening: listeners().has(id), turns: buildTurns(r.entries, msgs.filter((m) => inWin(m, lower))), cursor: r.cursor, lower, mtime: r.mtime });
+        return send(res, 200, { id, sid: r.sid, listening: listeners().has(id), turns: keep(buildTurns(r.entries, msgs.filter((m) => inWin(m, lower)))), cursor: r.cursor, lower, mtime: r.mtime });
       }
       if (req.method === 'GET' && url.pathname === '/api/file') {
         const r = readReport(url.searchParams.get('path'));
