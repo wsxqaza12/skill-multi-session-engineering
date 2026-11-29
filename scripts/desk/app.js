@@ -573,7 +573,7 @@
       b.append(top, el('span', 'oc-role', n.name || ''));
       if (w || !up) {
         const flags = el('span', 'oc-flags');
-        if (w) flags.append(el('span', 'oc-flag ask', '有 ' + w + ' 件問你'));
+        if (w) flags.append(el('span', 'oc-flag asks', '有 ' + w + ' 件問你'));
         if (!up) flags.append(el('span', 'oc-flag off', '沒在跑'));
         b.append(flags);
       }

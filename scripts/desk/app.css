@@ -443,7 +443,7 @@ input[type=search] { flex: 1 1 260px; min-width: 0; }
 /* ---------- org: what needs her, and her own words ---------- */
 .oc-flags { display: flex; flex-wrap: wrap; gap: 4px 6px; margin: 3px 0 1px; }
 .oc-flag { font-size: 12px; line-height: 1.5; padding: 0 8px; border-radius: 6px; }
-.oc-flag.ask { background: var(--blaze); color: var(--blaze-ink); font-weight: 700; }
+.oc-flag.asks { background: var(--blaze); color: var(--blaze-ink); font-weight: 700; }
 .oc-flag.off { border: 1px solid var(--line); color: var(--muted); }
 .oc.waiting { box-shadow: 0 0 0 3px var(--blaze-soft); }
 .panel-asks { display: grid; gap: 12px; }
