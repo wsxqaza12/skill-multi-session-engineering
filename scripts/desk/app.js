@@ -377,7 +377,10 @@
     const host = $('board-cols'); host.textContent = '';
     const cards = S.data.board;
     const lineOf = (c) => (node(c.owner) || {}).line || 'other';
-    const lines = ((S.data.org || {}).lines || []).map((l) => [l.key, l.label]).concat([['other', '其他']]);
+    const lines = ((S.data.org || {}).lines || []).map((l) => [l.key, l.label]);
+    // A line key used on a node but never declared in org.lines (a fresh desk declares none) still gets a column, named by its key.
+    for (const c of cards) { const k = lineOf(c); if (k !== 'other' && !lines.some(([key]) => key === k)) lines.push([k, k]); }
+    lines.push(['other', '其他']);
     for (const [key, name] of lines) {
       const items = cards.filter((c) => lineOf(c) === key).sort((a, b) => (hotWaits(b) ? 1 : 0) - (hotWaits(a) ? 1 : 0) || String(b.updatedAt).localeCompare(String(a.updatedAt)));
       if (!items.length) continue;
