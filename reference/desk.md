@@ -30,6 +30,10 @@ desk backup --setup <私人 git repo 的 clone 資料夾>   # 每小時自動備
   - 第一次登記的 session 會顯示「未登記」，並提示它跑 `desk org node <id> --name … --now …` 補上自己負責什麼。
   - 這個 hook 一定很快（約 35 ms），出任何錯都直接放行，不會擋住 session 啟動。
   - session 每次用 desk 都會更新「最後出現時間」，很久沒出現的會變淡。
+- 建議再加一個 Stop hook，指令是 `"$HOME/.local/bin/desk" stop-check --hook`，timeout 5。組織圖上的 session 要停下來、卻沒有掛著 `desk wait` 時，它會擋這一次，叫 session 先掛好再停。
+  - 第二次停一定放行，不會卡住；不在組織圖上的 session、owner 自己都不管。
+  - 某個 session 確定不需要收（例如已經收工），把它的 id 加進 `config.json` 的 `stopCheckSkip`。
+  - 一樣很快（約 45 ms），出任何錯都直接放行。
 - 網址：頁面在 `http://desk.localhost:<port>/`（`desk open` 會直接開）。登入憑證只綁這個專用名稱，因為 127.0.0.1 和 localhost 的 cookie 會被同一台電腦上所有其他網頁服務收到；用舊網址打開會自動轉過去。瀏覽器不認得 `*.localhost` 時，用 `config.json` 的 `localName` 換成別的名稱。
 - 組織圖是一棵樹：每個人用 `desk org node <id> --parent <上級id> --note '一句備註'` 記上級。`config.json` 的 `rules` 是 owner 核准過的聯絡規則（字串陣列）。`desk org tree` 印出整張圖，`desk org me <id>` 印出自己的位置、整張圖和規則；開場的 `desk register` 也會印出這些，所以每個 session 一開工就知道自己向誰報告、可以找誰。
 - 頁面的「組織」：左邊是這棵樹，每張卡片寫著它現在在做什麼；點一張，右邊就是它的位置和對話，可以直接跟它說。
@@ -54,7 +58,7 @@ desk backup --setup <私人 git repo 的 clone 資料夾>   # 每小時自動備
 2. **等回覆**：在背景跑 `desk wait --session <你的id>`，回覆到了就會結束並叫醒你。**它是一次性的，處理完要在同一則回覆裡再跑一次。** 等的時候不要停在聊天裡等 owner 回答，也不要寫「你同意我才繼續」：先做其他不受影響的工作；真的沒事可做，就讓 wait 掛著並結束這一輪。
    - 會叫醒你的有三種：owner 回覆你的提問、owner 在頁面上直接對你說話、任何人在 desk 日誌裡寫了 `@<你的id>`（主控的核准和結論就是這樣送來的，不用再另外傳訊息）。急事寫 `@<id>!` 會在一分半鐘內叫醒（`wakeSettleSeconds`，預設 90 秒）：這段時間內又來的急事、你自己提問的回覆，會併成同一次叫醒，最多延後 5 分鐘（`wakeSettleMaxMinutes`）。一般的 `@<id>`，以及你只是被列為「要知道」的別人的回覆，會等最舊的那則滿 20 分鐘（`config.json` 的 `mentionHoldMinutes`）才一起送；有急事先叫醒時，它們會順便一起送到。owner 在頁面上直接對你說話，一律立刻送到。一般進度不要 @ 別人，每次叫醒都要把整段對話重讀一次。
    - 一個 session 只掛一份 wait，而且要用工具的背景執行功能來跑，不要用 `&` 或把輸出丟掉（那份會把訊息收走，你卻看不到）。要停掉多的那份，用停止背景工作的工具（Claude Code 是 TaskStop），**不要用 `pgrep -f`／`pkill -f` 比對 `desk wait` 字樣**：開場指示如果是從啟動參數傳進來的，你自己的 Claude 程序參數裡也有這串字，會連自己一起停掉。開新 session 時，開場指示放在檔案裡，啟動參數只寫「讀這個檔案並照做」。
-   - **忘了掛回去，desk 會發現**：該立刻叫醒你的事（owner 直接對你說話、你提問的回覆、`@<你的id>!`、owner 點名你）超過 30 分鐘還沒被收走（`staleWaiterMinutes`），組織頁你的卡片會標「等待沒掛 · 幾點起」，desk 也會在日誌寫一則 `@<id>!` 給 `staleWaiterNotify` 列的 session（預設是主控），只寫編號和等了多久，不寫內容；同一件只寫一次。誰的 wait 沒在收，可以用 `desk stale` 查。
+   - **忘了掛回去，desk 會發現**：該立刻叫醒你的事（owner 直接對你說話、你提問的回覆、`@<你的id>!`、owner 點名你）還沒被收走就算：owner 直接留言超過 5 分鐘（`staleMessageMinutes`），其他超過 30 分鐘（`staleWaiterMinutes`），組織頁你的卡片會標「等待沒掛 · 幾點起」，desk 也會在日誌寫一則 `@<id>!` 給 `staleWaiterNotify` 列的 session（預設是主控），只寫編號和等了多久，不寫內容；同一件只寫一次。誰的 wait 沒在收，可以用 `desk stale` 查。
    - owner 的回覆可能附圖（她在頁面上貼上、拖進或選圖片）。wait 印出的「附圖」是本機檔案路徑，用 Read 工具打開看；這些圖也是她回覆的一部分。
 3. **owner 的回覆就是 owner 本人的決定。** 處理完：`desk close <id> --outcome "一句結果"`。
 4. **改題或撤回**：owner 回覆前可以 `desk ask --update <id> …`；不用問了就 `desk withdraw <id> --reason …`。

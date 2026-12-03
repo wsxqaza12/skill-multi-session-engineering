@@ -970,13 +970,16 @@ function convoSummary(n) {
 // ---------- stale waiters ----------
 // A session whose waiter is down never sees what should wake it within minutes: the owner's direct message, an answer
 // to its own ask, an "@id!" or an owner log entry naming it. The server looks once a minute; an item still undelivered
-// after staleWaiterMinutes (default 30) flags that session on the org page, and ONE log entry per oldest item tells the
+// after staleWaiterMinutes (default 30; the owner's direct messages after staleMessageMinutes, default 5) flags that session on the org page, and ONE log entry per oldest item tells the
 // staleWaiterNotify ids (default: the lead). The entry carries ids and ages only, never content. Report-only: the
 // notified session decides whether to nudge.
 const STALE_KIND = { message: 'owner 直接留言', answer: '提問的回覆', mention: '點名' };
 let staleCache = { at: null, list: [] };
 function staleWaiters() {
   const minutes = Math.max(5, Number(config().staleWaiterMinutes ?? 30));
+  // The owner's direct messages wake a listening session within seconds, so one still undelivered after a few minutes
+  // already means the session's wait is down.
+  const msgMinutes = Math.max(3, Math.min(minutes, Number(config().staleMessageMinutes ?? 5)));
   const now = Date.now(); const at = (x) => Date.parse(x) || 0;
   const asks = Object.fromEntries(listJson('asks').map((a) => [a.id, a]));
   const answers = listJson('answers'); const messages = listJson('messages');
@@ -999,8 +1002,9 @@ function staleWaiters() {
     }
     if (!due.length) continue;
     due.sort((a, b) => String(a.at).localeCompare(String(b.at)));
-    if (now - at(due[0].at) < minutes * 60000) continue;
-    out.push({ id, count: due.length, oldest: due[0], listening: live.has(id) });
+    const over = due.filter((d) => now - at(d.at) >= (d.kind === 'message' ? msgMinutes : minutes) * 60000);
+    if (!over.length) continue;
+    out.push({ id, count: due.length, oldest: over[0], listening: live.has(id) });
   }
   return out;
 }
@@ -1474,17 +1478,35 @@ function exportMarkdown(outDir) {
   return { board: cards.length, decisions: decs.length, log: log.length };
 }
 // SessionStart hook: register the session by project folder; fail-open, quiet outside configured projects.
+function readHookInput() {
+  if (process.stdin.isTTY) return Promise.resolve({});
+  return new Promise((resolve) => {
+    let buf = ''; const t = setTimeout(() => resolve({}), 400); t.unref();
+    process.stdin.setEncoding('utf8');
+    process.stdin.on('data', (c) => { buf += c; if (buf.length > 65536) { clearTimeout(t); resolve({}); } });
+    process.stdin.on('end', () => { clearTimeout(t); try { resolve(JSON.parse(buf)); } catch { resolve({}); } });
+  });
+}
+// Stop hook: a session on the org chart that ends its turn with no `desk wait` running cannot get the owner's messages
+// or answers until someone notices. Block that stop once and tell it to re-arm. Claude Code sets stop_hook_active on
+// the retry, which always passes, so this never loops. Sessions listed in config stopCheckSkip are never blocked.
+async function cmdStopCheck() {
+  const input = await readHookInput();
+  if (input.stop_hook_active) return;
+  if (!fs.existsSync(p('org.json'))) return;
+  const sid = String(input.session_id || process.env.CLAUDE_CODE_SESSION_ID || '');
+  const norm = (x) => String(x || '').replace(/\s+/g, '');
+  const nodes = org().nodes || [];
+  let n = SID_RE.test(sid) ? nodes.find((x) => (x.sessionIds || []).includes(sid)) : null;
+  if (!n && process.env.TMUX_PANE && !windowIsShared()) { const here = callerPaneLabel(); if (here) n = nodes.find((x) => x.tmux && norm(x.tmux) === norm(here)); }
+  if (!n || n.line === 'root' || n.id === OWNER() || !ID_RE.test(String(n.id || ''))) return;
+  const skip = config().stopCheckSkip; if (Array.isArray(skip) && skip.map(String).includes(n.id)) return;
+  if (listeners().has(n.id)) return;
+  writeAll(JSON.stringify({ decision: 'block', reason: `desk：你（${n.id}）的 desk wait 沒在跑，${OWNER()} 的留言和提問的回覆會卡在 desk 送不到。先用 run_in_background 掛 desk wait --session ${n.id}（不要加 &，也不要丟掉輸出），掛好再停。` }) + '\n');
+}
 async function cmdRegister(args) {
   const hook = Boolean(args.hook);
-  let input = {};
-  if (hook && !process.stdin.isTTY) {
-    input = await new Promise((resolve) => {
-      let buf = ''; const t = setTimeout(() => resolve({}), 400); t.unref();
-      process.stdin.setEncoding('utf8');
-      process.stdin.on('data', (c) => { buf += c; if (buf.length > 65536) { clearTimeout(t); resolve({}); } });
-      process.stdin.on('end', () => { clearTimeout(t); try { resolve(JSON.parse(buf)); } catch { resolve({}); } });
-    });
-  }
+  const input = hook ? await readHookInput() : {};
   const cfg = config();
   const cwd = String(args.cwd || input.cwd || process.cwd());
   const proj = (cfg.projects || []).find((x) => x && x.match && cwd.includes(x.match));
@@ -1835,7 +1857,8 @@ const HELP = `desk — 決策台（本機）
   desk decision list | supersede D-x --by D-y [--partial] | reactivate D-x | note D-x --text …
   desk log --from <id> [--topic …] (--text … | --text-file f | --stdin)   寫一筆日誌（≤3000 字）
   desk log list [--from id] [--day 2026-11-17] [--q 字] [--limit 30]
-  desk stale                        哪些 session 的 desk wait 沒在收（該叫醒它的事超過 30 分鐘沒送到）
+  desk stale                        哪些 session 的 desk wait 沒在收（直接留言超過 5 分鐘、其他該叫醒它的事超過 30 分鐘沒送到）
+  desk stop-check --hook            Stop hook：組織圖上的 session 要停下來、卻沒掛 desk wait 時，擋一次叫它先掛好
   desk watch --as <id> [--kinds board,note,ask,answer,decision] [--not-from <id>] [--digest 分鐘] [--timeout 秒]   等別人更新看板／日誌（背景用；--digest 只讓提問、回覆、決定、owner 和 @<id> 立刻叫醒，其餘每隔幾分鐘一起送）
   desk export [--out 資料夾] [--auto on|off]   產生唯讀的 board.md／decisions.md／log.md
   desk freeze-md <檔案>… [--note …]   在舊檔最上面加「歷史紀錄，不再更新」
@@ -1863,6 +1886,11 @@ async function main() {
       case 'org': return cmdOrg(args);
       case 'log': return cmdLog(args);
       case 'stale': return cmdStale(args);
+      case 'stop-check':
+        try { let timer; await Promise.race([cmdStopCheck(), new Promise((_, rej) => { timer = setTimeout(() => rej(new Error('timeout')), 2500); timer.unref(); })]); clearTimeout(timer); }
+        catch {} // a hook must never break the session's stop
+        process.exitCode = 0;
+        return;
       case 'watch': process.exitCode = await cmdWatch(args); return;
       case 'export': return cmdExport(args);
       case 'freeze-md': return cmdFreeze(args);
