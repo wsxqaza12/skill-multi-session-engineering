@@ -967,6 +967,66 @@ function convoSummary(n) {
   convoSummaryCache.set(n.id, { key, v });
   return v;
 }
+// ---------- stale waiters ----------
+// A session whose waiter is down never sees what should wake it within minutes: the owner's direct message, an answer
+// to its own ask, an "@id!" or an owner log entry naming it. The server looks once a minute; an item still undelivered
+// after staleWaiterMinutes (default 30) flags that session on the org page, and ONE log entry per oldest item tells the
+// staleWaiterNotify ids (default: the lead). The entry carries ids and ages only, never content. Report-only: the
+// notified session decides whether to nudge.
+const STALE_KIND = { message: 'owner 直接留言', answer: '提問的回覆', mention: '點名' };
+let staleCache = { at: null, list: [] };
+function staleWaiters() {
+  const minutes = Math.max(5, Number(config().staleWaiterMinutes ?? 30));
+  const now = Date.now(); const at = (x) => Date.parse(x) || 0;
+  const asks = Object.fromEntries(listJson('asks').map((a) => [a.id, a]));
+  const answers = listJson('answers'); const messages = listJson('messages');
+  const log = readAllLog().filter((e) => !e.imported); // newest first
+  const live = listeners(); const out = [];
+  for (const n of org().nodes) {
+    const id = String(n.id || ''); if (!ID_RE.test(id) || n.line === 'root' || id === OWNER()) continue;
+    const got = deliveries(id); const due = [];
+    for (const m of messages) if (m.to === id && !got[`msg:${m.id}`]) due.push({ kind: 'message', ref: m.id, at: m.at });
+    for (const ans of answers) { const a = asks[ans.askId]; if (a && a.from === id && (got[ans.askId] || 0) < (ans.rev || 1)) due.push({ kind: 'answer', ref: a.id, at: ans.at }); }
+    const since = got['mentions:since']; // never initialised here: a session that has never waited gets no mention alarms
+    if (since) {
+      const urgent = new RegExp(`@${escRe(id)}!`); const named = new RegExp(`@${escRe(id)}(?![A-Za-z0-9_-])`);
+      for (const e of log) {
+        if (String(e.at) < since) break;
+        if (e.from === id || got[`log:${e.id}`]) continue;
+        const t = String(e.text || '');
+        if (urgent.test(t) || (e.from === OWNER() && named.test(t))) due.push({ kind: 'mention', ref: e.id, at: e.at });
+      }
+    }
+    if (!due.length) continue;
+    due.sort((a, b) => String(a.at).localeCompare(String(b.at)));
+    if (now - at(due[0].at) < minutes * 60000) continue;
+    out.push({ id, count: due.length, oldest: due[0], listening: live.has(id) });
+  }
+  return out;
+}
+function alarmStaleWaiters() {
+  let list; try { list = staleWaiters(); } catch (e) { console.error('[desk] stale-waiter check failed:', e.message); return; }
+  staleCache = { at: nowIso(), list };
+  const file = p('waiter-alarms.json'); const sent = readJson(file, {}) || {};
+  const cfg = config().staleWaiterNotify;
+  const targets = (Array.isArray(cfg) ? cfg : [LEAD()]).map(String).filter((x) => ID_RE.test(x));
+  let changed = false;
+  for (const s of list) {
+    const key = `${s.id}:${s.oldest.ref}`; if (sent[key]) continue;
+    sent[key] = nowIso(); changed = true;
+    const to = targets.filter((t) => t !== s.id); if (!to.length) continue;
+    const mins = Math.round((Date.now() - (Date.parse(s.oldest.at) || Date.now())) / 60000);
+    writeLog({ from: 'desk-watch', kind: 'note', topic: 'waiter', text: `${to.map((t) => `@${t}!`).join(' ')} ${labelOf(s.id)}［${s.id}］的 desk wait 沒在收：有 ${s.count} 件該叫醒它的還沒送到，最早一件是${STALE_KIND[s.oldest.kind]} ${s.oldest.ref}，已經 ${mins} 分鐘。${s.listening ? '它的 desk wait 還在跑，卻沒有收走。' : '現在沒有它的 desk wait。'}` });
+  }
+  for (const k of Object.keys(sent)) if (Date.now() - (Date.parse(sent[k]) || 0) > 7 * 86400000) { delete sent[k]; changed = true; }
+  if (changed) writeJson(file, sent);
+}
+function cmdStale() {
+  ensureHome();
+  const list = staleWaiters();
+  if (!list.length) { console.log('（每個 session 都有在收）'); return; }
+  for (const s of list) console.log(`${s.id}\t${labelOf(s.id)}\t${s.count} 件沒送到\t最早：${STALE_KIND[s.oldest.kind]} ${s.oldest.ref}（${s.oldest.at}）\t${s.listening ? 'wait 在跑但沒收' : '沒有 wait'}`);
+}
 let listenCache = { at: 0, set: new Set() };
 function listeners() {
   if (Date.now() - listenCache.at < 5000) return listenCache.set;
@@ -1025,7 +1085,7 @@ function stateForPage() {
     brand: (typeof brand === 'string' && brand.trim()) || 'desk',
   };
   const listening = [...listeners()];
-  return { now: nowIso(), owner: OWNER(), ui, listening, unplaced, running, seen: readSeen(), rules: Array.isArray(config().rules) ? config().rules.map(String) : [], groups: config().groups || null, groupFromTmux: config().groupFromTmux || null, org: org(), asks, answers, delivered, deliveredTo, lastDelivery, board: listJson('board'), projects: listJson('projects'), decisions };
+  return { now: nowIso(), owner: OWNER(), ui, listening, stale: staleCache.list, unplaced, running, seen: readSeen(), rules: Array.isArray(config().rules) ? config().rules.map(String) : [], groups: config().groups || null, groupFromTmux: config().groupFromTmux || null, org: org(), asks, answers, delivered, deliveredTo, lastDelivery, board: listJson('board'), projects: listJson('projects'), decisions };
 }
 // Pasted images: server-named files under images/, raster types only (no SVG), checked by magic bytes.
 const IMG_ID_RE = /^\d{8}-[0-9a-f]{12}\.(png|jpg|webp|gif)$/;
@@ -1101,6 +1161,7 @@ function serve(args) {
   };
   setTimeout(backupTick, 60000);
   setTimeout(sweepImages, 5000); setInterval(sweepImages, 3600 * 1000);
+  setTimeout(alarmStaleWaiters, 15000); setInterval(alarmStaleWaiters, 60000);
   setInterval(backupTick, Math.max(10, Number((config().backup || {}).everyMinutes || 60)) * 60000);
 
   const server = http.createServer(async (req, res) => {
@@ -1774,6 +1835,7 @@ const HELP = `desk — 決策台（本機）
   desk decision list | supersede D-x --by D-y [--partial] | reactivate D-x | note D-x --text …
   desk log --from <id> [--topic …] (--text … | --text-file f | --stdin)   寫一筆日誌（≤3000 字）
   desk log list [--from id] [--day 2026-11-17] [--q 字] [--limit 30]
+  desk stale                        哪些 session 的 desk wait 沒在收（該叫醒它的事超過 30 分鐘沒送到）
   desk watch --as <id> [--kinds board,note,ask,answer,decision] [--not-from <id>] [--digest 分鐘] [--timeout 秒]   等別人更新看板／日誌（背景用；--digest 只讓提問、回覆、決定、owner 和 @<id> 立刻叫醒，其餘每隔幾分鐘一起送）
   desk export [--out 資料夾] [--auto on|off]   產生唯讀的 board.md／decisions.md／log.md
   desk freeze-md <檔案>… [--note …]   在舊檔最上面加「歷史紀錄，不再更新」
@@ -1800,6 +1862,7 @@ async function main() {
       case 'decision': return cmdDecision(args);
       case 'org': return cmdOrg(args);
       case 'log': return cmdLog(args);
+      case 'stale': return cmdStale(args);
       case 'watch': process.exitCode = await cmdWatch(args); return;
       case 'export': return cmdExport(args);
       case 'freeze-md': return cmdFreeze(args);

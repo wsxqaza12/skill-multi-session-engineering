@@ -567,6 +567,7 @@
     const running = new Set((S.data.running || []).map((r) => norm(r.tmux)));
     const card = (n) => {
       const c = by[n.id] || {}; const w = waitingFor(n.id);
+      const st = (S.data.stale || []).find((x) => x.id === n.id); // its waiter is not taking what should wake it
       const live = c.listening || (S.data.listening || []).includes(n.id);
       const up = live || running.has(norm(n.tmux)) || seenRecently(n.id); // a waiter on the desk means it is alive
       const b = el('button', 'oc' + (C.sel === n.id ? ' selected' : '') + (w ? ' waiting' : '') + (!up ? ' idle' : '')); b.type = 'button';
@@ -574,16 +575,17 @@
       if (live) top.append(el('span', 'ti-live', '在聽'));
       top.append(el('span', 'ti-time', fmt(c.replyAt || c.at)));
       b.append(top, el('span', 'oc-role', n.name || ''));
-      if (w || !up) {
+      if (w || !up || st) {
         const flags = el('span', 'oc-flags');
         if (w) flags.append(el('span', 'oc-flag asks', '有 ' + w + ' 件問你'));
+        if (st) flags.append(el('span', 'oc-flag stale', '等待沒掛 · ' + fmt(st.oldest.at) + ' 起'));
         if (!up) flags.append(el('span', 'oc-flag off', '沒在跑'));
         b.append(flags);
       }
       if (n.now) b.append(el('span', 'oc-now', n.now));
-      b.title = [n.tmux || n.id, n.name, n.note, !up && '現在沒在跑'].filter(Boolean).join('\n');
+      b.title = [n.tmux || n.id, n.name, n.note, !up && '現在沒在跑', st && ('desk wait 沒在收：' + st.count + ' 件沒送到，最早 ' + st.oldest.ref)].filter(Boolean).join('\n');
       b.setAttribute('aria-current', String(C.sel === n.id));
-      b.setAttribute('aria-label', (winOf(n.tmux) || n.id) + (w ? '，有 ' + w + ' 件問你' : '') + (!up ? '，沒在跑' : ''));
+      b.setAttribute('aria-label', (winOf(n.tmux) || n.id) + (w ? '，有 ' + w + ' 件問你' : '') + (st ? '，等待沒掛' : '') + (!up ? '，沒在跑' : ''));
       b.addEventListener('click', () => selectTalk(n.id));
       return b;
     };

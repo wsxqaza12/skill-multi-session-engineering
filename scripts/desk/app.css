@@ -445,6 +445,7 @@ input[type=search] { flex: 1 1 260px; min-width: 0; }
 .oc-flag { font-size: 12px; line-height: 1.5; padding: 0 8px; border-radius: 6px; }
 .oc-flag.asks { background: var(--blaze); color: var(--blaze-ink); font-weight: 700; }
 .oc-flag.off { border: 1px solid var(--line); color: var(--muted); }
+.oc-flag.stale { border: 1px solid var(--blaze); color: var(--blaze); font-weight: 700; }
 .oc.waiting { box-shadow: 0 0 0 3px var(--blaze-soft); }
 .panel-asks { display: grid; gap: 12px; }
 .panel-h { margin: 6px 0 0; font-size: 13px; letter-spacing: .08em; color: var(--blaze); font-weight: 700; }
