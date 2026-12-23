@@ -1,0 +1,7 @@
+{
+  "permissions": { "allow": ["Bash(desk:*)"] },
+  "hooks": {
+    "SessionStart": [{ "hooks": [{ "type": "command", "command": "\"$HOME/.local/bin/desk\" register --hook", "timeout": 10 }] }],
+    "Stop": [{ "hooks": [{ "type": "command", "command": "\"$HOME/.local/bin/desk\" stop-check --hook", "timeout": 10 }] }]
+  }
+}

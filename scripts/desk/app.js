@@ -34,6 +34,9 @@
   const gFromTmux = (tmux) => { const m = S.data.groupFromTmux || {}; return m[sessOf(tmux)] || sessOf(tmux); };
   const groupOfNode = (n) => n.group || gFromTmux(n.tmux) || n.line || '';
   const seenRecently = (id) => { const at = (S.data.seen || {})[id]; return at && (Date.now() - new Date(at).getTime()) < 6 * 3600 * 1000; };
+  // The window is open when its program runs (S.data.open, judged by processes); only when that is unknown, by its last use.
+  const isUp = (n) => { const o = (S.data.open || {})[n.id]; return (S.data.listening || []).includes(n.id) || (typeof o === 'boolean' ? o : seenRecently(n.id)); };
+  const remoteOf = (n) => (S.data.remotes || []).find((r) => n.id.startsWith(r.prefix));
   function groups() {
     if (S.data.groups && S.data.groups.length) return S.data.groups.map((g) => ({ key: g.key, label: g.label, note: g.note, bySession: true }));
     return ((S.data.org || {}).lines || []).map((l) => ({ key: l.key, label: l.label, note: l.note, bySession: false }));
@@ -43,7 +46,7 @@
     const idx = (tmux) => { const r = running.find((x) => x.tmux.replace(/\s+/g, '') === String(tmux || '').replace(/\s+/g, '')); return r ? r.index : 999; };
     let list;
     if (g.bySession) {
-      list = nodes().filter((n) => n.line !== 'root' && groupOfNode(n) === g.key).map((n) => ({ node: n, tmux: n.tmux || n.where || '', index: idx(n.tmux), running: idx(n.tmux) !== 999 || seenRecently(n.id) }));
+      list = nodes().filter((n) => n.line !== 'root' && groupOfNode(n) === g.key).map((n) => ({ node: n, tmux: n.tmux || n.where || '', index: idx(n.tmux), running: isUp(n) }));
       for (const r of running.filter((x) => gFromTmux(x.tmux) === g.key)) {
         if (!list.some((m) => String(m.tmux || '').replace(/\s+/g, '') === r.tmux.replace(/\s+/g, ''))) list.push({ node: null, tmux: r.tmux, index: r.index, running: true, agent: r.agent });
       }
@@ -564,28 +567,29 @@
     const norm = (x) => String(x || '').replace(/\s+/g, '');
     const all = nodes(); const root = all.find((n) => n.line === 'root'); const kids = {};
     for (const n of all) { if (n === root) continue; const k = n.parent && all.some((m) => m.id === n.parent) ? n.parent : ''; (kids[k] = kids[k] || []).push(n); }
-    const running = new Set((S.data.running || []).map((r) => norm(r.tmux)));
     const card = (n) => {
       const c = by[n.id] || {}; const w = waitingFor(n.id);
       const st = (S.data.stale || []).find((x) => x.id === n.id); // its waiter is not taking what should wake it
       const live = c.listening || (S.data.listening || []).includes(n.id);
-      const up = live || running.has(norm(n.tmux)) || seenRecently(n.id); // a waiter on the desk means it is alive
+      const far = remoteOf(n); const lost = far && !far.up; const up = live || lost || isUp(n);
       const b = el('button', 'oc' + (C.sel === n.id ? ' selected' : '') + (w ? ' waiting' : '') + (!up ? ' idle' : '')); b.type = 'button';
       const top = el('span', 'oc-top'); top.append(el('span', 'oc-name', winOf(n.tmux) || n.id));
+      if (far) top.append(el('span', 'oc-host', far.label));
+      if (n.agent === 'codex') top.append(el('span', 'oc-host', 'Codex'));
       if (live) top.append(el('span', 'ti-live', '在聽'));
       top.append(el('span', 'ti-time', fmt(c.replyAt || c.at)));
       b.append(top, el('span', 'oc-role', n.name || ''));
-      if (w || !up || st) {
+      if (w || !up || st || lost) {
         const flags = el('span', 'oc-flags');
         if (w) flags.append(el('span', 'oc-flag asks', '有 ' + w + ' 件問你'));
-        if (st) flags.append(el('span', 'oc-flag stale', '等待沒掛 · ' + fmt(st.oldest.at) + ' 起'));
-        if (!up) flags.append(el('span', 'oc-flag off', '沒在跑'));
+        if (st) flags.append(el('span', 'oc-flag stale', (st.codex ? '訊息還沒看 · ' : '等待沒掛 · ') + fmt(st.oldest.at) + ' 起'));
+        if (lost) flags.append(el('span', 'oc-flag off', '連不上 ' + far.label)); else if (!up) flags.append(el('span', 'oc-flag off', '沒開著'));
         b.append(flags);
       }
       if (n.now) b.append(el('span', 'oc-now', n.now));
-      b.title = [n.tmux || n.id, n.name, n.note, !up && '現在沒在跑', st && ('desk wait 沒在收：' + st.count + ' 件沒送到，最早 ' + st.oldest.ref)].filter(Boolean).join('\n');
+      b.title = [n.tmux || n.id, n.name, n.note, far && ('在 ' + far.label), lost ? '現在連不上那台，不知道有沒有開' : !up && '視窗現在沒開著', st && ('desk wait 沒在收：' + st.count + ' 件沒送到，最早 ' + st.oldest.ref)].filter(Boolean).join('\n');
       b.setAttribute('aria-current', String(C.sel === n.id));
-      b.setAttribute('aria-label', (winOf(n.tmux) || n.id) + (w ? '，有 ' + w + ' 件問你' : '') + (st ? '，等待沒掛' : '') + (!up ? '，沒在跑' : ''));
+      b.setAttribute('aria-label', (winOf(n.tmux) || n.id) + (w ? '，有 ' + w + ' 件問你' : '') + (st ? '，等待沒掛' : '') + (far ? '，在 ' + far.label : '') + (!up ? '，沒開著' : ''));
       b.addEventListener('click', () => selectTalk(n.id));
       return b;
     };
@@ -620,6 +624,7 @@
     const par = n.parent ? node(n.parent) : null;
     row('向誰報告', !par || par.line === 'root' ? '你' : (par.tmux || par.id) + (par.name ? '（' + par.name + '）' : ''));
     row('帶', nodes().filter((x) => x.parent === n.id).map((x) => winOf(x.tmux) || x.id).join('、'));
+    const far = remoteOf(n); row('在哪台', far ? far.label + (far.up ? '' : '（現在連不上）') : '');
     row('備註', n.note || '');
     row('現在', n.now || '');
     return box;

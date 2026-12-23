@@ -25,7 +25,7 @@ A Claude Code skill for running several Claude Code sessions and Codex workers i
 
 | 問題 | 這個 skill 的做法 |
 |---|---|
-| 每個 session 都在問你，你得在視窗之間切來切去 | 所有提問集中在 desk，一題一張卡，附背景、選項和建議。你送出回覆，提問的 session 幾秒內就被叫醒 |
+| 每個 session 都在問你，你得在視窗之間切來切去 | 所有提問集中在 desk，一題一張卡，附背景、選項和建議。你送出回覆，提問的 session 約一分半後被叫醒（連續回好幾題會併成一次） |
 | 平行做得快，品質卻往下掉 | 每份改動走同一條流程，由非作者審查，只有 P0/P1 擋合併，修正輪有上限 |
 | 對話一長，之前的決定就忘了 | 你的決定照抄原話、編號保存；要改就新增一條，寫明取代哪一條 |
 
@@ -73,6 +73,13 @@ desk 是 `scripts/desk` 裡一個零相依的 Node 服務，跑在你自己的�
 </picture>
 
 每條線自己更新自己那一列。卡住的列會標出原因，你一眼就知道哪裡在等你。
+
+### 第二台電腦和 Codex，也用同一個 desk
+
+- **另一台電腦上的 session**：這台主動用 SSH 連過去。那台只有一個 `desk` 指令，拿不到登入這台的鑰匙，其他指令一律擋下。那邊的 session 會自己出現在組織圖上，你看得到對話，也能直接跟它說話。斷線會自己接回，訊息不會漏。
+- **Codex session**：有人找它，desk 就放一則通知到它的對話，請它來看。
+
+做法見 [reference/desk.md](reference/desk.md) 的「另一台電腦上的 session」和「Codex session」。
 
 ## 快速開始
 
@@ -122,7 +129,9 @@ git clone https://github.com/wsxqaza12/skill-multi-session-engineering ~/.claude
 
 ## English
 
-This skill lets one person run engineering with several Claude Code sessions and Codex workers at once. A lead session splits the work into 3 to 5 lines; each line designs, dispatches Codex workers, reviews and verifies; every change goes through a non-author review, a capped fix round, a derived test run and CI before the lead merges it. The owner answers everything on **desk**, a zero-dependency local web page: each question is one card with context, options and a recommendation, and the session that asked wakes up within seconds of the answer. Decisions are kept verbatim and numbered, so they survive long conversations.
+This skill lets one person run engineering with several Claude Code sessions and Codex workers at once. A lead session splits the work into 3 to 5 lines; each line designs, dispatches Codex workers, reviews and verifies; every change goes through a non-author review, a capped fix round, a derived test run and CI before the lead merges it. The owner answers everything on **desk**, a zero-dependency local web page: each question is one card with context, options and a recommendation, and the session that asked wakes up about 90 seconds after the answer (several answers in a row become one wake-up). Decisions are kept verbatim and numbered, so they survive long conversations.
+
+Sessions on a second computer can use the same desk over SSH: that machine gets no key to yours and can run desk commands only.
 
 Install with the `git clone` line above, then set up desk with [reference/desk.md](reference/desk.md). The docs are in Traditional Chinese.
 
