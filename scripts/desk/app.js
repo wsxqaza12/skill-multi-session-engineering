@@ -582,7 +582,7 @@
       if (w || !up || st || lost) {
         const flags = el('span', 'oc-flags');
         if (w) flags.append(el('span', 'oc-flag asks', '有 ' + w + ' 件問你'));
-        if (st) flags.append(el('span', 'oc-flag stale', (st.codex ? '訊息還沒看 · ' : '等待沒掛 · ') + fmt(st.oldest.at) + ' 起'));
+        if (st) flags.append(el('span', 'oc-flag stale', (st.stopped ? '被按停了，在它的視窗打一句話才會收信 · ' : st.codex ? '訊息還沒看 · ' : '等待沒掛 · ') + fmt(st.oldest.at) + ' 起'));
         if (lost) flags.append(el('span', 'oc-flag off', '連不上 ' + far.label)); else if (!up) flags.append(el('span', 'oc-flag off', '沒開著'));
         b.append(flags);
       }
