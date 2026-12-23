@@ -14,7 +14,7 @@ import { spawn, execFileSync } from 'node:child_process';
 
 const APP_DIR = path.dirname(fileURLToPath(import.meta.url));
 const HOME = process.env.DESK_HOME || path.join(os.homedir(), '.local', 'share', 'desk');
-const DIRS = ['asks', 'answers', 'board', 'projects', 'decisions', 'deliveries', 'archive', 'board-removed', 'log', 'seen', 'images', 'messages', 'locks'];
+const DIRS = ['asks', 'ask-versions', 'answers', 'board', 'projects', 'decisions', 'deliveries', 'archive', 'board-removed', 'log', 'seen', 'images', 'messages', 'locks'];
 const DEFAULT_PORT = 7801;
 
 // ---------- limits (counted in characters, not bytes) ----------
@@ -228,6 +228,15 @@ function idList(name, v) {
   return Array.from(new Set(ids));
 }
 // ---------- asks ----------
+// A question's versions: the first, and one more for every change of what the owner sees on its card. The older texts stay in ask-versions/.
+const askRev = (a) => (a.versions || []).length + 1;
+const askShown = (a) => ({ 標題: a.title, 背景: a.context, 選項: a.options, 建議: a.recommend, 建議理由: a.recommendText, 類型: a.kind, 正式核准: Boolean(a.approval) });
+// A page on claude.ai opens only for the account that made it (published and shared ones for everybody).
+const pageLinks = (a) => new Set(JSON.stringify([a.title, a.context, a.options, a.recommendText]).match(/https?:\/\/(?:www\.)?claude\.ai\/(?!(?:public|share)\/)(?:[\w-]+\/)*(?:artifacts?|chat|project|design|code)\/[\w-]+/gi));
+function warnPages(ask, before) {
+  const old = before ? pageLinks(before) : new Set(); const n = [...pageLinks(ask)].filter((x) => !old.has(x)).length;
+  if (n) console.error(`[desk] 題目裡有 ${n} 個 claude.ai 頁面，${OWNER()} 換了 Claude 帳號就會打不開。要看的內容請直接寫進題目（desk ask --update ${ask.id} --context-file …），連結只當補充。`);
+}
 function newAskId() {
   const d = new Date();
   const pad = (n) => String(n).padStart(2, '0');
@@ -246,13 +255,15 @@ function parseOptions(args) {
     return note ? { key, label, note } : { key, label };
   });
 }
+// Commands that read a question, change it and write it back, one at a time: two at the same moment would lose one change.
+function withAsk(id, fn) { checkId('ask id', String(id || '')); ensureHome(); return withLock(p('locks', `ask-${id}.lock`), fn); }
 function cmdAskUpdate(args) {
   const id = String(args.update); checkId('--update', id);
   const file = p('asks', `${id}.json`); const ask = readJson(file);
   if (!ask) throw new UsageError(`找不到 ${id}`);
   if (ask.status !== 'open') throw new UsageError(`${id} 已經${ask.status === 'withdrawn' ? '撤回' : '處理完'}了，不能再改`);
   if (fs.existsSync(p('answers', `${id}.json`))) throw new UsageError(`${OWNER()} 已經回覆 ${id} 了；內容要變就 desk withdraw 後重問`);
-  const changed = [];
+  const before = { ...ask }; const changed = [];
   const title = textArg(args, 'title'); if (title !== undefined) { check('--title', title, LIMIT.askTitle, { required: true }); ask.title = title; changed.push('標題'); }
   const context = textArg(args, 'context'); if (context !== undefined) { check('--context', context, LIMIT.askContext); ask.context = context; changed.push('背景'); }
   if (args.option !== undefined) { const o = parseOptions(args); if (o.length > LIMIT.options) throw new UsageError(`選項最多 ${LIMIT.options} 個`); ask.options = o; changed.push('選項'); }
@@ -264,9 +275,11 @@ function cmdAskUpdate(args) {
   if (args.approval !== undefined) { ask.approval = args.approval !== 'false'; changed.push('正式核准'); }
   if (!changed.length) throw new UsageError('沒有要改的欄位');
   ask.updatedAt = nowIso();
+  const was = askShown(before); const is = askShown(ask); const parts = Object.keys(is).filter((k) => JSON.stringify(is[k]) !== JSON.stringify(was[k]));
+  if (parts.length) { ensureHome(); writeJson(p('ask-versions', `${id}.${askRev(before)}.json`), before); ask.versions = [...(before.versions || []), { at: ask.updatedAt, parts }]; }
   writeJson(file, ask); logEvent({ type: 'ask-updated', askId: id, fields: changed });
   writeLog({ from: ask.from, kind: 'ask', text: `改了問題（${id}）${ask.title}：${changed.join('、')}` });
-  console.log(`updated ${id}: ${changed.join('、')}`);
+  console.log(`updated ${id}: ${changed.join('、')}`); warnPages(ask, before);
 }
 function cmdWithdraw(args) {
   const id = String(args._[1] || ''); checkId('ask id', id);
@@ -280,7 +293,7 @@ function cmdWithdraw(args) {
   console.log(`withdrawn ${id}`);
 }
 function cmdAsk(args) {
-  if (args.update !== undefined) return cmdAskUpdate(args);
+  if (args.update !== undefined) return withAsk(args.update, () => cmdAskUpdate(args));
   const from = String(args.from || ''); checkId('--from', from);
   const title = textArg(args, 'title'); check('--title', title, LIMIT.askTitle, { required: true });
   const context = textArg(args, 'context'); check('--context', context, LIMIT.askContext);
@@ -300,7 +313,7 @@ function cmdAsk(args) {
   logEvent({ type: 'asked', askId: id, from });
   touchSeen(from); bindCodex(from);
   writeLog({ from, kind: 'ask', text: `問 ${OWNER()}（${id}）：${title}${notify.length ? `\n回覆也送給：${notify.join('、')}` : ''}` });
-  console.log(id);
+  console.log(id); warnPages(ask);
 }
 function cmdNotify(args) {
   const id = String(args._[1] || ''); checkId('ask id', id);
@@ -353,6 +366,9 @@ function formatDelivery({ ans, ask }, consumer) {
   if (consumer && consumer !== ask.from && (ask.notify || []).includes(consumer)) lines.push(`你被列為要知道這個回覆的人（提問的是 ${whoIs(ask.from)}；處理完由提問的人 close）。`);
   if (ans.choiceLabel || ans.choice) lines.push(`選擇：${oneLine(ans.choiceLabel || ans.choice)}（${ans.choice}）`);
   if (ans.text) lines.push(`補充：${ans.text}`);
+  const cur = askRev(ask); const saw = ans.askRev; const when = saw > 1 && ask.versions?.[saw - 2]?.at;
+  if (cur > 1) lines.push(!saw ? `題目改過 ${cur - 1} 次；這個回覆沒有記下看的是哪一版。`
+    : `看的題目：第 ${saw} 版${when ? `（${String(when).slice(5, 19).replace('T', ' ')} 改的）` : ''}${ans.askFirst ? `；第 ${ans.askFirst} 版也開過，頁面提醒過題目改了才送出` : ''}${saw < cur ? `。注意：差不多同時題目又改了（現在是第 ${cur} 版），這個回覆不是看著現在這版按的` : ''}`);
   const imgs = (ans.images || []).filter((x) => IMG_ID_RE.test(x));
   if (imgs.length) lines.push(`附圖 ${imgs.length} 張（用 Read 工具打開看）：`, ...imgs.map((x) => `  ${p('images', x)}`));
   lines.push(`時間：${ans.at}`);
@@ -890,7 +906,7 @@ function wakeCodex() {
   const nodes = org().nodes.filter((n) => n.agent === 'codex' && ID_RE.test(String(n.id)) && SID_RE.test((n.sessionIds || [])[0] || '')); if (!nodes.length) return;
   const file = p('codex-notices.json'); const told = readJson(file, {}) || {}; const before = JSON.stringify(told); const live = listeners(); const open = openState(); const hush = codexQuiet();
   for (const { id, sessionIds: [thread] } of nodes) {
-    const items = pendingFor(id, { session: id }); const msgs = pendingMessages(id); const ments = pendingMentions(id).filter((e) => !hush || e.from === OWNER());
+    const items = pendingFor(id, { session: id }); const msgs = pendingMessages(id); const every = pendingMentions(id); const ments = every.filter((e) => !hush || e.from === OWNER()); const held = every.filter((e) => !ments.includes(e)).map((e) => e.id);
     const key = ({ ans }) => `${ans.askId}:${ans.rev || 1}`; const refs = [...items.map(key), ...msgs.map((m) => m.id), ...ments.map((e) => e.id)];
     // Is a notice wanted? Something is due, its window is open and it is not waiting by itself. After someone has stopped a
     // turn (Esc), Codex hands nothing over, not even when it is opened again, until they have written something there: a
@@ -915,7 +931,7 @@ function wakeCodex() {
       if (!ran && (codexWaiting(thread, id) || (turn && t.thread === thread && !t.retry && turn.at <= sent))) { codexDue.delete(id); continue; } // its turn is still to come, and may read everything
       const left = t.refs.filter((x) => refs.includes(x)).length; const isNew = (x) => !t.refs.includes(x); if (!left && !turn?.running) delete told[id]; // kept while the turn runs that may have taken it
       const had = !t.retry && t.thread === thread && (turn || now - sent > again * 2 ** Math.min(t.n || 0, 3));
-      const same = t.thread === thread && left === t.refs.length; if (same) n = (t.n || 0) + (had ? 1 : 0); // nothing read since
+      const same = t.thread === thread && left === t.refs.filter((x) => !held.includes(x)).length; if (same) n = (t.n || 0) + (had ? 1 : 0); // nothing read since
       const more = () => !same || wakeDue(id, items.filter((x) => isNew(key(x))), msgs.filter((m) => isNew(m.id)), ments.filter((e) => isNew(e.id)));
       want &&= !left || t.thread !== thread || (t.retry ? !doubt || now - sent > again * 2 ** Math.min(doubt - 1, 3) || more() : had && (!t.n || more()));
     }
@@ -1699,6 +1715,9 @@ function serve(args) {
         const ask = readJson(p('asks', `${askId}.json`));
         if (!ask) return send(res, 404, { error: 'not_found', message: '找不到這題' });
         if (ask.status !== 'open') return send(res, 409, { error: 'closed', message: ask.status === 'withdrawn' ? '這題已經撤回了，不用回答' : '這題已經處理完了' });
+        const rev = askRev(ask); const saw = Number.isInteger(body.askRev) ? body.askRev : 0; // the version on the page when the button was pressed (a page loaded before this existed sends none)
+        if (saw && saw !== rev) return send(res, 409, { error: 'changed', askRev: rev, message: '這題剛改過，還沒送出。看一下現在的內容，要照樣送出就再按一次。' });
+        const first = saw && Number.isInteger(body.askFirst) && body.askFirst > 0 && body.askFirst < saw ? body.askFirst : 0; // an older version that had been on the owner's screen
         const choice = body.choice == null || body.choice === '' ? null : String(body.choice);
         if (choice && !ask.options.some((o) => o.key === choice)) return send(res, 400, { error: 'choice', message: '選項不存在' });
         const text = String(body.text || '').trim();
@@ -1708,11 +1727,11 @@ function serve(args) {
         for (const x of images) if (!IMG_ID_RE.test(x) || !fs.existsSync(p('images', x))) return send(res, 400, { error: 'images', message: '有一張圖找不到了，請重新貼上' });
         if (!choice && !text && !images.length) return send(res, 400, { error: 'empty', message: '請選一個選項，或寫幾個字' });
         const old = readJson(p('answers', `${askId}.json`));
-        const ans = { askId, choice, choiceLabel: choice ? ask.options.find((o) => o.key === choice).label : null, text, ...(images.length ? { images } : {}), at: nowIso(), by: OWNER(), rev: (old?.rev || 0) + 1 };
+        const ans = { askId, ...(saw ? { askRev: saw } : {}), ...(first ? { askFirst: first } : {}), choice, choiceLabel: choice ? ask.options.find((o) => o.key === choice).label : null, text, ...(images.length ? { images } : {}), at: nowIso(), by: OWNER(), rev: (old?.rev || 0) + 1 };
         writeJson(p('answers', `${askId}.json`), ans);
         logEvent({ type: 'answered', askId, rev: ans.rev, choice });
-        writeLog({ from: OWNER(), kind: 'answer', text: `回覆（${askId}）${ask.title}：${[ans.choiceLabel, ans.text, images.length ? `附圖 ${images.length} 張` : ''].filter(Boolean).join('｜')}${ans.rev > 1 ? `（第 ${ans.rev} 版）` : ''}` });
-        return send(res, 200, { ok: true, rev: ans.rev });
+        writeLog({ from: OWNER(), kind: 'answer', text: `回覆（${askId}）${ask.title.replace(/@/g, '＠')}：${[ans.choiceLabel?.replace(/@/g, '＠'), ans.text, images.length ? `附圖 ${images.length} 張` : ''].filter(Boolean).join('｜')}${ans.rev > 1 ? `（第 ${ans.rev} 版）` : ''}${rev > 1 && saw ? `（看的是第 ${saw} 版題目）` : ''}` });
+        return send(res, 200, { ok: true, rev: ans.rev, answer: ans });
       }
       return send(res, 404, { error: 'not_found' });
     } catch (e) {
@@ -2271,9 +2290,9 @@ async function main() {
       case 'open': return cmdOpen(args);
       case 'ask': return cmdAsk(args);
       case 'wait': process.exitCode = await cmdWait(args); return;
-      case 'close': return cmdClose(args);
-      case 'withdraw': return cmdWithdraw(args);
-      case 'notify': return cmdNotify(args);
+      case 'close': return withAsk(args._[1], () => cmdClose(args));
+      case 'withdraw': return withAsk(args._[1], () => cmdWithdraw(args));
+      case 'notify': return withAsk(args._[1], () => cmdNotify(args));
       case 'list': return cmdList(args);
       case 'board': return cmdBoard(args);
       case 'project': return cmdProject(args);

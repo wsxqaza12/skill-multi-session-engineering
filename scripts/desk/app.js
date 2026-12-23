@@ -2,13 +2,108 @@
 (function () {
   'use strict';
   const VIEWS = ['home', 'org', 'board', 'decisions', 'log'];
-  const S = { data: null, view: 'home', filter: null, picks: {}, sending: {}, notes: {}, ctxOpen: {}, compose: {}, editing: {}, full: {}, images: {}, uploading: {}, q: '', showSuperseded: false };
+  const S = { data: null, view: 'home', filter: null, picks: {}, sending: {}, notes: {}, ctxOpen: {}, compose: {}, editing: {}, full: {}, images: {}, uploading: {}, seen: {}, on: {}, sure: {}, pickOf: {}, gone: {}, mine: {}, unsure: {}, lost: {}, auto: {}, q: '', showSuperseded: false };
   const $ = (id) => document.getElementById(id);
   const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
+
+  const within = (ms) => window.AbortSignal && AbortSignal.timeout ? { signal: AbortSignal.timeout(ms) } : {}; // a request that never ends counts as no reply
 
   const draftKey = (id) => 'desk-draft:' + id;
   const loadDraft = (id) => { try { return localStorage.getItem(draftKey(id)) || ''; } catch (e) { return ''; } };
   const saveDraft = (id, v) => { try { if (v) localStorage.setItem(draftKey(id), v); else localStorage.removeItem(draftKey(id)); } catch (e) {} };
+
+  // ---------- a question that was changed after it had been on this screen ----------
+  const rev = (a) => (a.versions || []).length + 1;
+  const seen = (id) => { if (!S.seen[id]) { try { S.seen[id] = JSON.parse(localStorage.getItem('desk-seen:' + id)); } catch (e) { S.seen[id] = null; } } return S.seen[id]; };
+  const setSeen = (id, first, ok) => { S.seen[id] = { first, ok }; try { localStorage.setItem('desk-seen:' + id, JSON.stringify(S.seen[id])); } catch (e) {} };
+  const saw = (a) => { if (!seen(a.id)) setSeen(a.id, rev(a), rev(a)); }; // she picked, wrote or pressed something on it: this version was on the screen
+  const changedSince = (a) => { const v = seen(a.id); return v && v.ok < rev(a) ? Array.from(new Set(a.versions.slice(v.ok - 1).flatMap((x) => x.parts))).join('、') : ''; }; // what changed since the version last acknowledged
+  const sure = (a) => S.sure[a.id] && S.sure[a.id].rev === rev(a) && S.sure[a.id];
+  function look() { // once a second: a version counts as seen when any part of its card was on the screen at two looks in a row
+    const on = {};
+    if (!document.hidden) for (const c of document.querySelectorAll('article.ask.open')) {
+      const r = c.getBoundingClientRect(); if (!r.height || r.bottom <= 0 || r.top >= window.innerHeight) continue;
+      const id = c.dataset.ask; on[id] = Number(c.dataset.rev);
+      if (S.on[id] === on[id] && !seen(id)) setSeen(id, on[id], on[id]);
+    }
+    S.on = on;
+  }
+  setInterval(look, 1000);
+  function forgetSeen() { const keep = new Set(S.data.asks.filter((a) => askState(a) !== 'closed').map((a) => a.id)); try { for (const k of Object.keys(localStorage)) if (k.startsWith('desk-seen:') && !keep.has(k.slice(10))) localStorage.removeItem(k); } catch (e) {} }
+  // ---------- what has not been sent ----------
+  // Kept in this browser beside the draft: which answer of hers the words were to change (0: none yet), or that an answer
+  // was refused because the question was closed. So the words can be told from an old draft, also after a reload.
+  const markOf = (id) => { try { return JSON.parse(localStorage.getItem('desk-unsent:' + id)); } catch (e) { return null; } };
+  const nowRev = (id) => (S.data.answers[id] || {}).rev || 0;
+  const mark = (id, more) => { try { localStorage.setItem('desk-unsent:' + id, JSON.stringify({ rev: nowRev(id), ...more })); } catch (e) {} };
+  const unmark = (id) => { try { localStorage.removeItem('desk-unsent:' + id); } catch (e) {} };
+  const newer = (id) => { const m = markOf(id); return Boolean(m && (m.refused || (m.rev === nowRev(id) && loadDraft(id).trim()))); };
+  // Closed or withdrawn before it was sent: the card stays, with what was not sent, until she puts it away.
+  const left = (a) => askState(a) === 'closed' && (newer(a.id) || (S.images[a.id] || []).length > 0);
+  // An answered question is open for changes when she has asked for that, when a new answer was refused, or when newer words are still here.
+  const editing = (a) => S.editing[a.id] === undefined ? newer(a.id) : S.editing[a.id];
+  function sent(id) { saveDraft(id, ''); unmark(id); S.images[id] = []; S.notes[id] = null; S.editing[id] = false; S.compose[id] = false; S.gone[id] = null; S.lost[id] = null; delete S.unsure[id]; unpick(id); }
+  const unpick = (id) => { delete S.picks[id]; delete S.pickOf[id]; delete S.auto[id]; };
+  const refused = (a, choice) => mark(a.id, { refused: true, label: ((a.options || []).find((o) => o.key === choice) || {}).label || '' }); // closed before it was sent
+
+  // ---------- a press counts only on a button that has been lying there for half a second ----------
+  // A redraw can move things under her finger: a question was changed, came or went, or the one she has just answered made
+  // room for the next. A press that then lands on another button does nothing. The card says so, and so does the card of the
+  // button that lay there a moment ago, wherever the press has landed (not for the second half of a double click). If it was
+  // an option, 送出 asks once more: the answer must not go out with the option from before.
+  // What counts is what she saw when she pressed: a new place counts from the moment it is drawn on the screen, and the time
+  // of a press is the time at which the button went down, not when a busy page got round to it.
+  const REST = 500; const clock = () => performance.now(); const isOpt = (b) => (b.dataset.k || '').startsWith('opt:');
+  const lay = new Map(); // name of a button -> { id of the question, is it an option, places: [[on the screen since, left, top, right, bottom], ...] newest last, gone: from the screen since }
+  const layOf = new WeakMap(); const fresh = new Set(); // button -> its entry in lay; the places and entries whose time is not known yet, because nothing has been drawn on the screen since
+  let drift = 0; let down = -1e9; let tap = { at: -1e9, x: 0, y: 0 }; // drift: how far redraws, not she, have scrolled the page
+  const nameOf = (b) => b.closest('article.ask').id + '|' + (b.dataset.k === 'send' ? 'send' : (b.dataset.k || '') + b.textContent); // an option that says something else is another button
+  const on = (p, x, y, more) => x > p[1] - more && x < p[3] + more && y > p[2] - more && y < p[4] + more;
+  const missed = (id) => { const l = S.lost[id]; return Boolean(l && l.said && clock() - l.said < 10000); };
+  function measure(y0 = window.scrollY) { // after every redraw; y0: how far the page was scrolled before it
+    const y = window.scrollY; drift += y - y0; const now = clock(); const there = new Set(); const first = !fresh.size;
+    for (const b of document.querySelectorAll('article.ask button')) {
+      const r = b.getBoundingClientRect(); if (!r.height) continue; let k = nameOf(b); while (there.has(k)) k += '+'; there.add(k); // (two with the same name: the second is k+)
+      const p = [Infinity, r.left, r.top + y - drift, r.right, r.bottom + y - drift]; let o = lay.get(k); if (o && o.gone && fresh.delete(o)) o.gone = 0; // (away, but never drawn without it)
+      if (!o || o.gone) { o = { id: b.closest('article.ask').dataset.ask, opt: isOpt(b), places: [], gone: 0 }; lay.set(k, o); }
+      layOf.set(b, o); const q = o.places; if (q.length && p.every((v, i) => !i || Math.abs(v - q[q.length - 1][i]) < 2)) continue; // where it was
+      if (q.length && fresh.delete(q[q.length - 1])) q.pop(); // that one never got as far as the screen
+      while (q.length > 1 && q[1][0] < now - 5000) q.shift();
+      q.push(p); fresh.add(p);
+    }
+    for (const [k, o] of lay) if (!there.has(k)) { if (!o.gone) { o.gone = Infinity; fresh.add(o); } else if (now - o.gone > 5000) lay.delete(k); }
+    if (first && fresh.size) requestAnimationFrame(() => { const t = clock(); for (const f of fresh) if (Array.isArray(f)) f[0] = t; else f.gone = t; fresh.clear(); });
+  }
+  function lain(o, x, y, at) { // was it on the screen under this spot all the half second before?
+    const q = o.places; let i = q.length - 1; if (q[i][0] <= at - REST) return true; // it has not moved: the browser knows best what she pressed
+    while (i > 0 && q[i][0] > at - REST) i--;
+    return q[i][0] <= at - REST && q.slice(i).every((p) => on(p, x, y, 8));
+  }
+  const asks = (id) => { const a = S.data.asks.find((x) => x.id === id); return Boolean(a) && (askState(a) === 'open' || (askState(a) === 'answered' && editing(a))); }; // does it still take an answer?
+  function movedAway(x, y, at) { // what was on the screen under this spot in the half second before and is not there now
+    return [...lay.values()].filter((o) => { const q = o.places; const end = (i) => i < q.length - 1 ? q[i + 1][0] : o.gone; return (!o.gone || (o.opt && asks(o.id))) && (o.gone || !on(q[q.length - 1], x, y, 0)) && q.some((p, i) => on(p, x, y, 0) && p[0] < at && end(i) > at - REST); });
+  }
+  document.addEventListener('pointerdown', (e) => { if (e.button === 0) down = e.timeStamp; }, true);
+  document.addEventListener('click', (e) => {
+    if (e.target !== U.composing) U.composing = null; // she has left the half-typed word
+    if (e.target.closest && e.target.closest('.rail, .file-view, dialog')) return; // this lies over the cards
+    const hand = e.detail > 0; const now = clock(); const late = now - e.timeStamp; const at = late < -50 || late > 10000 ? now : hand && e.timeStamp - down < 5000 ? down : e.timeStamp; down = -1e9; // (a time from some other clock is no use)
+    const x = e.clientX; const y = e.clientY + window.scrollY - drift; // (a key has no place: it always counts)
+    const half = hand && at - tap.at < REST && Math.abs(x - tap.x) < 12 && Math.abs(e.clientY - tap.y) < 12; // the second half of a double click
+    if (hand && !half) tap = { at, x, y: e.clientY };
+    if (!S.data) return; measure();
+    const b = e.target.closest && e.target.closest('article.ask') && e.target.closest('button'); const id = b && b.closest('article.ask').dataset.ask; const l = b && S.lost[id];
+    const counts = Boolean(b) && (!hand || !layOf.has(b) || lain(layOf.get(b), x, y, at));
+    if (counts && !(half && isOpt(b))) { if (l && isOpt(b)) { S.lost[id] = null; if (l.asked) S.notes[id] = null; } else if (l) l.said = 0; return; }
+    if (b) { e.preventDefault(); e.stopPropagation(); } // (a double click on an option: it stays picked)
+    if (counts || half || !hand) return;
+    const all = movedAway(x, y, at); if (b) all.push({ id, opt: isOpt(b) });
+    for (const o of all) S.lost[o.id] = { opt: o.opt || Boolean(S.lost[o.id] && S.lost[o.id].opt), said: clock() };
+    if (all.length) render();
+  }, true);
+  // Things also move without a redraw: a line at the top, a font that arrives, a part that is folded out, a text box that she makes larger.
+  if (window.ResizeObserver) new ResizeObserver(() => { if (S.data) measure(); }).observe($('stage')); // (tells at once, but only when the page itself gets longer or shorter)
+  setInterval(() => { if (S.data && !document.hidden) measure(); }, 200);
 
   // ---------- helpers ----------
   const pad = (n) => String(n).padStart(2, '0');
@@ -154,6 +249,7 @@
       const img = el('img'); img.src = imgUrl(id); img.alt = '附圖'; img.loading = 'lazy'; t.append(img);
       if (removable) {
         const x = el('button', 'thumb-x', '×'); x.type = 'button'; x.setAttribute('aria-label', '拿掉這張圖');
+        x.dataset.k = 'x:' + id;
         x.addEventListener('click', (e) => { e.preventDefault(); S.images[askId] = (S.images[askId] || []).filter((y) => y !== id); if (String(askId).startsWith('talk:')) C.dirty = true; render(); });
         t.append(x);
       }
@@ -169,24 +265,49 @@
     const card = e.target && e.target.closest ? e.target.closest('article.ask') : null;
     let a = card ? S.data.asks.find((x) => x.id === card.dataset.ask) : null;
     if (!a) { const vis = openAsks(); if (vis.length === 1) a = vis[0]; }
-    if (!a || askState(a) === 'closed' || (askState(a) === 'answered' && !S.editing[a.id])) return;
+    if (!a || askState(a) === 'closed' || (askState(a) === 'answered' && !editing(a))) return;
     e.preventDefault(); attachImages(a.id, files);
   });
   async function sendAnswer(a) {
     if (S.sending[a.id]) return;
     if (S.uploading[a.id]) { S.notes[a.id] = { err: true, text: '圖片還在上傳，等它傳完再送。' }; render(); return; }
+    saw(a); dropStalePick(a);
     const choice = S.picks[a.id] || null;
     const text = loadDraft(a.id).trim();
     const images = S.images[a.id] || [];
     if (!choice && !text && !images.length) { S.notes[a.id] = { err: true, text: '先選一個選項，或寫一句話。' }; render(); return; }
-    S.sending[a.id] = true; S.notes[a.id] = { text: '送出中…' }; render();
+    const l = S.lost[a.id];
+    if (l && l.opt) { // she pressed an option, and it did not count
+      if (!l.asked) l.asked = clock();
+      if (clock() - l.asked < 800) { S.notes[a.id] = { err: true, text: '剛才按的選項沒有算到，還沒送出。看一下現在選的，對的話再按一次。' }; render(); return; }
+      S.lost[a.id] = null;
+    }
+    if (changedSince(a) && !(sure(a) && sure(a).at !== null && clock() - sure(a).at > 800)) { // a double click does not count as the second press
+      if (!sure(a)) S.sure[a.id] = { rev: rev(a), at: clock() };
+      S.notes[a.id] = { err: true, rev: rev(a), changed: true }; render(); return;
+    }
+    const v = seen(a.id);
+    delete S.unsure[a.id]; S.sending[a.id] = true; S.notes[a.id] = { text: '送出中…' }; render();
     try {
-      const r = await fetch('/api/answer', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ askId: a.id, choice, text, images }) });
+      const r = await fetch('/api/answer', { ...within(20000), method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ askId: a.id, choice, text, images, askRev: rev(a), ...(v.first < rev(a) ? { askFirst: v.first } : {}) }) });
       const j = await r.json().catch(() => ({}));
-      if (!r.ok) S.notes[a.id] = { err: true, text: j.message || ('沒送出去（' + r.status + '）。') };
-      else { saveDraft(a.id, ''); S.images[a.id] = []; S.notes[a.id] = null; S.editing[a.id] = false; S.compose[a.id] = false; }
-    } catch (e) { S.notes[a.id] = { err: true, text: '沒送出去：服務沒有回應。' }; }
-    S.sending[a.id] = false; await refresh();
+      if (!r.ok) {
+        S.notes[a.id] = { err: true, text: j.message || ('沒送出去（' + r.status + '）。') }; S.editing[a.id] = true; // in view also when she has answered on another device meanwhile
+        if (j.error === 'changed') { S.sure[a.id] = { rev: j.askRev, at: null }; S.notes[a.id] = { err: true, rev: j.askRev, changed: true }; } // changed on the way: said on the new text; the second press counts 0.8 s after that is drawn
+        if (j.error === 'closed') refused(a, choice);
+      } else {
+        setSeen(a.id, v.first, rev(a)); if (j.answer) { S.mine[a.id] = j.answer; S.data.answers[a.id] = j.answer; S.data.deliveredTo[a.id] = []; }
+        sent(a.id);
+      }
+    } catch (e) { S.notes[a.id] = { err: true, text: '沒送出去：服務沒有回應。' }; S.unsure[a.id] = { choice, text, images: images.join() }; }
+    S.sending[a.id] = false; if (!(S.notes[a.id] || {}).changed) render(); await refresh(); // what became of it is said at once; that the text has changed, together with the new text
+  }
+  function dropStalePick(a) { // the option that was picked says something else now, or is gone
+    const o = S.pickOf[a.id]; if (S.picks[a.id] && o && !(a.options || []).some((x) => JSON.stringify(x) === o)) { S.gone[a.id] = JSON.parse(o).label; S.picks[a.id] = null; S.pickOf[a.id] = null; }
+  }
+  function pickOfAnswer(a) { // she changes an answer: marked is the option of the present one, wherever she gave it, until she presses another one here
+    const ans = S.data.answers[a.id]; const which = [ans.at, ans.rev].join(); if (S.picks[a.id] !== undefined && (!S.auto[a.id] || S.auto[a.id] === which)) return;
+    unpick(a.id); if (ans.choice) { S.picks[a.id] = ans.choice; S.auto[a.id] = which; }
   }
   function controls(a, where) {
     const rid = (where === 'panel' ? 'preply-' : 'reply-') + a.id;
@@ -195,7 +316,6 @@
     box.addEventListener('dragleave', () => box.classList.remove('dragover'));
     box.addEventListener('drop', (e) => { box.classList.remove('dragover'); const f = imageFiles(e.dataTransfer); if (f.length) { e.preventDefault(); attachImages(a.id, f); } });
     const ans = S.data.answers[a.id];
-    if (S.picks[a.id] === undefined && ans && ans.choice) S.picks[a.id] = ans.choice;
     if ((a.options || []).length) {
       const opts = el('div', 'opts');
       for (const o of a.options) {
@@ -203,45 +323,70 @@
         b.type = 'button'; b.setAttribute('aria-pressed', String(S.picks[a.id] === o.key));
         if (o.key === a.recommend) b.append(el('span', 'rtag', '建議'));
         b.append(el('span', null, o.label)); if (o.note) b.append(el('small', null, o.note));
-        b.addEventListener('click', () => { S.picks[a.id] = S.picks[a.id] === o.key ? null : o.key; render(); });
+        b.dataset.k = 'opt:' + o.key;
+        b.addEventListener('click', () => { if (S.sending[a.id]) return; saw(a); S.gone[a.id] = null; S.picks[a.id] = S.picks[a.id] === o.key ? null : o.key; S.pickOf[a.id] = JSON.stringify(o); delete S.auto[a.id]; render(); });
         opts.append(b);
       }
       box.append(opts);
     }
-    const draft = loadDraft(a.id);
+    const draft = loadDraft(a.id); if (draft && (markOf(a.id) || {}).rev !== nowRev(a.id)) mark(a.id);
     const showText = S.compose[a.id] || Boolean(draft) || !(a.options || []).length;
     if (showText) {
       const ta = el('textarea'); ta.id = rid; ta.value = draft;
       ta.placeholder = '想補充的話（可留空）；也可以直接貼上圖片'; ta.setAttribute('aria-label', '回覆：' + a.title);
-      ta.addEventListener('input', () => saveDraft(a.id, ta.value));
+      ta.addEventListener('input', () => { saw(a); saveDraft(a.id, ta.value); if (ta.value) mark(a.id); else unmark(a.id); });
       box.append(ta);
     }
     if ((S.images[a.id] || []).length) box.append(thumbs(S.images[a.id], true, a.id));
     const row = el('div', 'send-row');
-    const btn = el('button', 'send', ans ? '送出新的回覆' : '送出'); btn.type = 'button'; btn.disabled = Boolean(S.sending[a.id]);
+    const parts = changedSince(a); const anyway = S.gone[a.id] ? '不選就送出' : '照樣送出';
+    const btn = el('button', 'send', sure(a) && parts ? anyway : ans ? '送出新的回覆' : '送出'); btn.type = 'button'; btn.dataset.k = 'send'; btn.disabled = Boolean(S.sending[a.id]);
     btn.addEventListener('click', () => sendAnswer(a)); row.append(btn);
     const pick = el('input'); pick.type = 'file'; pick.accept = IMG_OK.join(','); pick.multiple = true; pick.hidden = true;
     pick.addEventListener('change', () => { const f = Array.from(pick.files || []); if (f.length) attachImages(a.id, f); });
     const pb = el('button', 'text-btn', '＋ 附圖'); pb.type = 'button'; pb.title = '也可以直接 Ctrl+V 貼上，或把圖片拖進來'; pb.addEventListener('click', () => pick.click());
     if (!showText) { const t = el('button', 'text-btn', '＋ 補充一句'); t.type = 'button'; t.addEventListener('click', () => { S.compose[a.id] = true; render(); const x = $(rid); if (x) x.focus(); }); row.append(t); }
     row.append(pb, pick);
-    if (ans) { const c = el('button', 'text-btn', '取消'); c.type = 'button'; c.addEventListener('click', () => { S.editing[a.id] = false; render(); }); row.append(c); }
-    const n = S.notes[a.id]; if (n) row.append(el('span', 'note' + (n.err ? ' err' : ''), n.text));
+    if (ans) { const c = el('button', 'text-btn', '取消'); c.type = 'button'; c.addEventListener('click', () => { S.editing[a.id] = false; S.notes[a.id] = null; unmark(a.id); unpick(a.id); render(); }); row.append(c); }
+    const n = S.notes[a.id]; if (n && (!n.rev || n.rev === rev(a))) row.append(el('span', 'note' + (n.err ? ' err' : ''), n.changed ? '這題改過了' + (parts ? '（' + parts + '）' : '') + '，還沒送出。看一下現在的內容，要' + anyway + '就再按一次。' : n.text));
     box.append(row);
     return box;
   }
   function askCard(a, compact, where) {
+    const card = drawCard(a, compact, where);
+    if (missed(a.id)) card.append(el('div', 'note err missed', '畫面剛好變了，剛才那一下沒有算，請再按一次。'));
+    return card;
+  }
+  function drawCard(a, compact, where) {
     const st = askState(a); const ans = S.data.answers[a.id];
-    const card = el('article', 'ask ' + st); card.id = (where === 'panel' ? 'pask-' : 'ask-') + a.id; card.dataset.ask = a.id;
+    const card = el('article', 'ask ' + st); card.id = (where === 'panel' ? 'pask-' : 'ask-') + a.id; card.dataset.ask = a.id; card.dataset.rev = rev(a);
     const meta = el('div', 'ask-meta');
     meta.append(el('span', 'who', label(a.from)));
-    if (!compact) meta.append(el('span', 'tag' + (a.kind === 'act' ? ' act' : ''), a.kind === 'act' ? '要你動手' : '要你決定'));
+    if (!compact && st !== 'closed') meta.append(el('span', 'tag' + (a.kind === 'act' ? ' act' : ''), a.kind === 'act' ? '要你動手' : '要你決定'));
     if (a.approval && !compact) meta.append(el('span', 'tag approval', '正式核准'));
     meta.append(el('span', 'time', st === 'open' ? (ago(a.createdAt) ? '等了 ' + ago(a.createdAt) : '剛剛') : fmt(a.closedAt || a.createdAt)));
     card.append(meta);
     card.append(el('h3', null, a.title));
-    if (st === 'closed') { if (a.status === 'withdrawn') meta.append(el('span', 'tag', '撤回')); if (a.outcome) card.append(el('div', 'outcome', a.outcome)); return card; }
-    if (st === 'answered' && !S.editing[a.id]) {
+    if (st === 'answered' && editing(a)) pickOfAnswer(a);
+    if ((st === 'open' || (st === 'answered' && editing(a))) && rev(a) > 1) {
+      dropStalePick(a); if (sure(a) && sure(a).at === null) sure(a).at = clock(); const at = a.versions[a.versions.length - 1].at; const parts = changedSince(a);
+      if (!parts) meta.append(el('span', 'tag', fmt(at) + ' 改過'));
+      else {
+        const line = el('div', 'changed'); line.append(el('span', null, (Date.now() - new Date(at).getTime() < 1800000 ? '這題剛改過（' + fmt(at) + '）：' : '你看過之後，這題在 ' + fmt(at) + ' 改過：') + parts + (S.gone[a.id] ? '。你原本選的「' + S.gone[a.id] + '」改掉了，要的話請重選。' : '')));
+        const ok = el('button', 'text-btn', '知道了'); ok.type = 'button'; ok.addEventListener('click', () => { setSeen(a.id, seen(a.id).first, rev(a)); S.notes[a.id] = null; S.gone[a.id] = null; render(); });
+        line.append(ok); card.append(line);
+      }
+    }
+    if (st === 'closed') {
+      if (a.status === 'withdrawn') meta.append(el('span', 'tag', '撤回')); if (a.outcome) card.append(el('div', 'outcome', a.outcome));
+      if (left(a)) {
+        const line = el('div', 'changed unsent'); line.append(el('span', null, (a.status === 'withdrawn' ? '這題撤回了' : '這題已經處理完了') + '，你的回覆沒有送出：' + ([(markOf(a.id) || {}).label, loadDraft(a.id).trim()].filter(Boolean).join('：') || '（只附圖）')));
+        const ok = el('button', 'text-btn', '收起來'); ok.type = 'button'; ok.addEventListener('click', () => { sent(a.id); render(); });
+        line.append(ok); card.append(line); if ((S.images[a.id] || []).length) card.append(thumbs(S.images[a.id], false));
+      }
+      return card;
+    }
+    if (st === 'answered' && !editing(a)) {
       const mine = el('div', 'my-answer'); mine.append(el('b', null, '你回覆了'), [ans.choiceLabel, ans.text].filter(Boolean).join('：') || '（只附圖）');
       if ((ans.images || []).length) mine.append(thumbs(ans.images, false));
       card.append(mine);
@@ -252,6 +397,7 @@
       tags.append(edit); card.append(tags);
       return card;
     }
+    if (st === 'answered') { const now = el('div', 'my-answer'); now.append(el('b', null, '目前的回覆'), [ans.choiceLabel, ans.text].filter(Boolean).join('：') || '（只附圖）'); card.append(now); }
     if (a.context) {
       const long = a.context.length > 900 || a.context.split('\n').length > 18;
       const folded = long && !S.ctxOpen[a.id];
@@ -271,7 +417,7 @@
   }
   function renderHome() {
     renderHero(); renderTrail();
-    const open = openAsks().filter((a) => match(a.from)).sort((x, y) => String(x.createdAt).localeCompare(String(y.createdAt)));
+    const open = S.data.asks.filter((a) => (askState(a) === 'open' || left(a)) && match(a.from)).sort((x, y) => String(x.createdAt).localeCompare(String(y.createdAt)));
     const host = $('asks'); host.textContent = '';
     const gs = groups();
     if (open.length && gs.length > 1 && !S.filter) {
@@ -291,7 +437,7 @@
     const answered = S.data.asks.filter((a) => askState(a) === 'answered' && match(a.from)).sort((x, y) => String(y.createdAt).localeCompare(String(x.createdAt)));
     $('answered-block').hidden = !answered.length;
     const ah = $('answered'); ah.textContent = ''; answered.forEach((a) => ah.append(askCard(a)));
-    const done = S.data.asks.filter((a) => askState(a) === 'closed' && match(a.from)).sort((x, y) => String(y.closedAt || y.createdAt).localeCompare(String(x.closedAt || x.createdAt)));
+    const done = S.data.asks.filter((a) => askState(a) === 'closed' && !left(a) && match(a.from)).sort((x, y) => String(y.closedAt || y.createdAt).localeCompare(String(x.closedAt || x.createdAt)));
     $('count-done').textContent = String(done.length);
     const dh = $('done'); dh.textContent = ''; done.slice(0, 40).forEach((a) => dh.append(askCard(a, true)));
   }
@@ -525,7 +671,7 @@
   // A session's open questions, plus ones answered in the last 15 minutes (so a reply sent here stays visible with its delivery state).
   function panelAsks(id) {
     const now = Date.now();
-    return S.data.asks.filter((a) => a.from === id && (askState(a) === 'open' || (askState(a) === 'answered' && now - new Date((S.data.answers[a.id] || {}).at || 0).getTime() < 15 * 60000)))
+    return S.data.asks.filter((a) => a.from === id && (askState(a) === 'open' || left(a) || (askState(a) === 'answered' && (editing(a) || now - new Date((S.data.answers[a.id] || {}).at || 0).getTime() < 15 * 60000))))
       .sort((x, y) => String(x.createdAt).localeCompare(String(y.createdAt)));
   }
   // Her latest words to each session (typed in its window, or sent from the desk), newest first.
@@ -635,11 +781,12 @@
     rules.forEach((r) => ol.append(el('li', null, r)));
     box.querySelector('summary').textContent = '聯絡規則（' + rules.length + ' 條，每個 session 開工時都會收到）';
   }
-  function renderTalkPanel() {
+  function renderTalkPanel() { if (held()) { bgTalkPanel(); return; } const y0 = window.scrollY; drawTalkPanel(); measure(y0); }
+  function drawTalkPanel() {
     const host = $('talk-panel'); if (!host || !S.data) return;
     $('talk-wrap').classList.toggle('has-sel', Boolean(C.sel));
     const asks = C.sel ? panelAsks(C.sel) : [];
-    const askSig = JSON.stringify(asks.map((a) => [a.id, askState(a), S.data.answers[a.id] && S.data.answers[a.id].rev, S.picks[a.id], S.compose[a.id], S.editing[a.id], S.notes[a.id], S.sending[a.id], S.images[a.id], S.ctxOpen[a.id], (S.data.deliveredTo || {})[a.id]]));
+    const askSig = JSON.stringify(asks.map((a) => [a.id, rev(a), changedSince(a), S.gone[a.id], S.lost[a.id], missed(a.id), left(a), editing(a), askState(a), S.data.answers[a.id] && S.data.answers[a.id].rev, S.picks[a.id], S.compose[a.id], S.editing[a.id], S.notes[a.id], S.sending[a.id], S.images[a.id], S.ctxOpen[a.id], (S.data.deliveredTo || {})[a.id]]));
     if (askSig !== C.askSig) { C.askSig = askSig; C.dirty = true; }
     if (!C.sel) { const rs = JSON.stringify([Boolean(C.list), recentTalks().map((r) => [r.id, r.at, r.text, r.reply, r.delivered]), C.moreRecent]); if (rs !== C.recentSig) { C.recentSig = rs; C.dirty = true; } }
     if (!C.dirty) return; C.dirty = false;
@@ -659,7 +806,7 @@
     if (asks.length) {
       const sec = el('section', 'panel-asks'); sec.setAttribute('aria-label', '它問你的事');
       const open = asks.filter((a) => askState(a) === 'open').length;
-      sec.append(el('h4', 'panel-h', open ? '它在等你回覆（' + open + ' 件）' : '你剛回覆的'));
+      sec.append(el('h4', 'panel-h', open ? '它在等你回覆（' + open + ' 件）' : asks.some(left) ? '有回覆沒送出' : '你剛回覆的'));
       asks.forEach((a) => sec.append(askCard(a, false, 'panel')));
       host.append(sec);
     }
@@ -828,15 +975,18 @@
 
   // ---------- frame ----------
   // Never rebuild the page under the owner's hands. While typing (IME composing, or a key in the last 3 s in a text box)
-  // or while a pointer is pressed, background updates wait and run once, when things are idle.
-  const U = { composing: false, lastKey: 0, pointer: false, deferred: false, panelDeferred: false };
-  document.addEventListener('compositionstart', () => { U.composing = true; }, true);
-  document.addEventListener('compositionend', () => { U.composing = false; U.lastKey = Date.now(); }, true);
+  // or while a pointer is pressed, background updates wait and run once, when things are idle. While a pointer is pressed or a
+  // word is half typed every redraw waits: a button that is replaced between down and up gets no click, and nobody would notice.
+  const U = { composing: null, lastKey: 0, pointer: 0, deferred: false, panelDeferred: false };
+  document.addEventListener('compositionstart', (e) => { U.composing = e.target; }, true);
+  document.addEventListener('compositionend', () => { U.composing = null; U.lastKey = Date.now(); }, true);
   document.addEventListener('keydown', (e) => { const t = e.target; if (t && (t.tagName === 'TEXTAREA' || t.tagName === 'INPUT')) U.lastKey = Date.now(); }, true);
-  document.addEventListener('pointerdown', () => { U.pointer = true; }, true);
-  for (const ev of ['pointerup', 'pointercancel']) document.addEventListener(ev, () => { U.pointer = false; }, true);
+  document.addEventListener('pointerdown', (e) => { if (e.button === 0) U.pointer = Date.now(); }, true);
+  document.addEventListener('pointermove', (e) => { if (!e.buttons) U.pointer = 0; }, true); // the release was not reported, e.g. after the scroll bar
+  for (const ev of ['pointerup', 'pointercancel']) document.addEventListener(ev, () => { U.pointer = 0; }, true);
+  const held = () => Date.now() - U.pointer < 60000 || Boolean(U.composing && U.composing.isConnected && U.composing === document.activeElement);
   function userBusy() {
-    if (U.composing || U.pointer) return true;
+    if (held()) return true;
     const a = document.activeElement;
     return Boolean(a && (a.tagName === 'TEXTAREA' || a.tagName === 'INPUT') && Date.now() - U.lastKey < 3000);
   }
@@ -849,21 +999,27 @@
     renderTalkPanel();
   }
   function render() {
-    if (!S.data) return;
-    const active = document.activeElement && document.activeElement.id;
+    if (!S.data) return; if (held()) { bgRender(); return; }
+    const y0 = window.scrollY; const active = document.activeElement && document.activeElement.id;
     const sel = active && document.activeElement.selectionStart;
-    renderHome(); renderOrg(); renderUnplaced(); renderBoard(); renderDecisions(); loadFeed(); renderTalkList(); renderTalkPanel(); renderRules(); if (S.view === 'org' && !C.list) loadConvos();
+    renderHome(); renderOrg(); renderUnplaced(); renderBoard(); renderDecisions(); loadFeed(); renderTalkList(); drawTalkPanel(); renderRules(); if (S.view === 'org' && !C.list) loadConvos();
     $('rail-foot').textContent = '更新 ' + fmt(S.data.now) + ' · ' + S.data.decisions.filter((d) => d.status !== 'superseded').length + ' 條有效決定';
     if (active) { const back = document.getElementById(active); if (back && (back.tagName === 'TEXTAREA' || back.tagName === 'INPUT')) { back.focus(); try { if (sel != null) back.setSelectionRange(sel, sel); } catch (e) {} } }
+    measure(y0);
   }
   let refreshing = false; let refreshAgain = false;
   async function refresh() {
     if (refreshing) { refreshAgain = true; return; } // one at a time; a burst of changes becomes one more refresh
     refreshing = true;
     try {
-      const r = await fetch('/api/state', { cache: 'no-store' });
+      const r = await fetch('/api/state', { cache: 'no-store', ...within(30000) });
       if (r.status === 401) { $('status').hidden = false; $('status').textContent = '登入過期了：電腦上用 desk open，手機用 desk pair。'; return; }
-      S.data = await r.json();
+      S.data = await r.json(); forgetSeen();
+      for (const id of Object.keys(S.mine)) { const s = S.data.answers[id]; if (s && s.rev >= S.mine[id].rev) delete S.mine[id]; else S.data.answers[id] = S.mine[id]; }
+      for (const id of Object.keys(S.unsure)) { // the service did not reply to an answer: was it stored all the same?
+        const x = S.unsure[id]; const s = S.data.answers[id]; const same = s && s.choice === x.choice && s.text === x.text && (s.images || []).join() === x.images; delete S.unsure[id];
+        if (same && loadDraft(id).trim() === x.text) sent(id); else { S.editing[id] = true; const a = S.data.asks.find((y) => y.id === id); if (same) S.notes[id] = null; else if (a && askState(a) === 'closed') refused(a, x.choice); }
+      }
       if (S.data.ui) {
         document.title = S.data.ui.title;
         $('brand-name').textContent = S.data.ui.brand;

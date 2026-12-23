@@ -139,6 +139,8 @@ code, .mono { font-family: var(--mono); font-size: .86em; }
 .rec { display: grid; gap: 4px; font-size: 14.5px; line-height: 1.7; color: var(--ink-2); max-width: 74ch; background: var(--accent-soft); border-radius: 10px; padding: 10px 14px; }
 .rec b { color: var(--accent); font-weight: 700; }
 .rec span:empty { display: none; }
+.unsent span { white-space: pre-wrap; overflow-wrap: anywhere; }
+.changed { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; font-size: 14px; line-height: 1.7; color: var(--blaze); max-width: 74ch; background: var(--blaze-soft); border-radius: 10px; padding: 8px 14px; }
 .opts { display: flex; flex-wrap: wrap; gap: 10px; }
 .opt { all: unset; box-sizing: border-box; cursor: pointer; display: grid; gap: 2px; min-height: 44px; padding: 10px 18px; border-radius: 12px; border: 1.5px solid var(--line); background: var(--bg); font-weight: 500; transition: background .15s ease, border-color .15s ease; max-width: 100%; }
 .opt small { font-weight: 400; font-size: 12px; color: var(--muted); }
