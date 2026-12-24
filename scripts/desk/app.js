@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   const VIEWS = ['home', 'org', 'board', 'decisions', 'log'];
-  const S = { data: null, view: 'home', filter: null, picks: {}, sending: {}, notes: {}, ctxOpen: {}, compose: {}, editing: {}, full: {}, images: {}, uploading: {}, seen: {}, on: {}, sure: {}, pickOf: {}, gone: {}, mine: {}, unsure: {}, lost: {}, auto: {}, q: '', showSuperseded: false };
+  const S = { data: null, view: 'home', filter: null, picks: {}, sending: {}, notes: {}, ctxOpen: {}, compose: {}, editing: {}, full: {}, images: {}, uploading: {}, seen: {}, on: {}, sure: {}, pickOf: {}, gone: {}, mine: {}, unsure: {}, lost: {}, auto: {}, flip: {}, q: '', showSuperseded: false };
   const $ = (id) => document.getElementById(id);
   const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
 
@@ -43,26 +43,28 @@
   // An answered question is open for changes when she has asked for that, when a new answer was refused, or when newer words are still here.
   const editing = (a) => S.editing[a.id] === undefined ? newer(a.id) : S.editing[a.id];
   function sent(id) { saveDraft(id, ''); unmark(id); S.images[id] = []; S.notes[id] = null; S.editing[id] = false; S.compose[id] = false; S.gone[id] = null; S.lost[id] = null; delete S.unsure[id]; unpick(id); }
-  const unpick = (id) => { delete S.picks[id]; delete S.pickOf[id]; delete S.auto[id]; };
+  const unpick = (id) => { delete S.picks[id]; delete S.pickOf[id]; delete S.auto[id]; S.gone[id] = null; };
   const refused = (a, choice) => mark(a.id, { refused: true, label: ((a.options || []).find((o) => o.key === choice) || {}).label || '' }); // closed before it was sent
 
   // ---------- a press counts only on a button that has been lying there for half a second ----------
   // A redraw can move things under her finger: a question was changed, came or went, or the one she has just answered made
   // room for the next. A press that then lands on another button does nothing. The card says so, and so does the card of the
   // button that lay there a moment ago, wherever the press has landed (not for the second half of a double click). If it was
-  // an option, 送出 asks once more: the answer must not go out with the option from before.
+  // an option, 送出 asks once more: the answer must not go out with the option from before. What lies under an open file or a
+  // large picture is not on the screen. The second half of the double click that has closed one does nothing at all.
   // What counts is what she saw when she pressed: a new place counts from the moment it is drawn on the screen, and the time
   // of a press is the time at which the button went down, not when a busy page got round to it.
-  const REST = 500; const clock = () => performance.now(); const isOpt = (b) => (b.dataset.k || '').startsWith('opt:');
+  const MISSED = '畫面剛好變了，剛才那一下沒有算，請再按一次。'; const REST = 500; const clock = () => performance.now(); const isOpt = (b) => (b.dataset.k || '').startsWith('opt:');
   const lay = new Map(); // name of a button -> { id of the question, is it an option, places: [[on the screen since, left, top, right, bottom], ...] newest last, gone: from the screen since }
   const layOf = new WeakMap(); const fresh = new Set(); // button -> its entry in lay; the places and entries whose time is not known yet, because nothing has been drawn on the screen since
-  let drift = 0; let down = -1e9; let tap = { at: -1e9, x: 0, y: 0 }; // drift: how far redraws, not she, have scrolled the page
-  const nameOf = (b) => b.closest('article.ask').id + '|' + (b.dataset.k === 'send' ? 'send' : (b.dataset.k || '') + b.textContent); // an option that says something else is another button
+  let drift = 0; let down = -1e9; let tap = { at: -1e9, x: 0, y: 0, hit: '' }; let covered = false; let bare = -1e9; // drift: how far redraws, not she, have scrolled the page
+  const nameOf = (b) => { const c = b.closest('article.ask'); return c.id + '|' + (b.dataset.k === 'send' ? 'send' + (S.flip[c.dataset.ask] || '') : (b.dataset.k || '') + b.textContent); }; // an option that says something else is another button; so is 送出 when another option is marked than a moment ago and she did not do it
   const on = (p, x, y, more) => x > p[1] - more && x < p[3] + more && y > p[2] - more && y < p[4] + more;
   const missed = (id) => { const l = S.lost[id]; return Boolean(l && l.said && clock() - l.said < 10000); };
   function measure(y0 = window.scrollY) { // after every redraw; y0: how far the page was scrolled before it
     const y = window.scrollY; drift += y - y0; const now = clock(); const there = new Set(); const first = !fresh.size;
-    for (const b of document.querySelectorAll('article.ask button')) {
+    const was = covered; covered = Boolean(document.querySelector('dialog[open]')) || !$('file-view').hidden; if (was && !covered) bare = now; // bare: since when nothing has lain over the page
+    for (const b of covered ? [] : document.querySelectorAll('article.ask button')) {
       const r = b.getBoundingClientRect(); if (!r.height) continue; let k = nameOf(b); while (there.has(k)) k += '+'; there.add(k); // (two with the same name: the second is k+)
       const p = [Infinity, r.left, r.top + y - drift, r.right, r.bottom + y - drift]; let o = lay.get(k); if (o && o.gone && fresh.delete(o)) o.gone = 0; // (away, but never drawn without it)
       if (!o || o.gone) { o = { id: b.closest('article.ask').dataset.ask, opt: isOpt(b), places: [], gone: 0 }; lay.set(k, o); }
@@ -86,15 +88,16 @@
   document.addEventListener('pointerdown', (e) => { if (e.button === 0) down = e.timeStamp; }, true);
   document.addEventListener('click', (e) => {
     if (e.target !== U.composing) U.composing = null; // she has left the half-typed word
-    if (e.target.closest && e.target.closest('.rail, .file-view, dialog')) return; // this lies over the cards
     const hand = e.detail > 0; const now = clock(); const late = now - e.timeStamp; const at = late < -50 || late > 10000 ? now : hand && e.timeStamp - down < 5000 ? down : e.timeStamp; down = -1e9; // (a time from some other clock is no use)
     const x = e.clientX; const y = e.clientY + window.scrollY - drift; // (a key has no place: it always counts)
-    const half = hand && at - tap.at < REST && Math.abs(x - tap.x) < 12 && Math.abs(e.clientY - tap.y) < 12; // the second half of a double click
-    if (hand && !half) tap = { at, x, y: e.clientY };
-    if (!S.data) return; measure();
-    const b = e.target.closest && e.target.closest('article.ask') && e.target.closest('button'); const id = b && b.closest('article.ask').dataset.ask; const l = b && S.lost[id];
+    const near = (sel) => (e.target.closest ? e.target.closest(sel) : null); const over = Boolean(near('.rail, .file-view, dialog')); // (these lie over the cards)
+    const half = hand && tap.hit && at - tap.at < REST && Math.abs(x - tap.x) < 12 && Math.abs(e.clientY - tap.y) < 12; const shut = half && tap.hit === 'over'; // the second half of a double click (the first one has hit something); one that has closed what lay there
+    if (hand && (!half || shut)) tap = { at, x, y: e.clientY, hit: over || shut ? 'over' : '' };
+    if (!S.data || over) return; measure(); if (shut) { e.preventDefault(); e.stopPropagation(); return; }
+    const b = near('article.ask') && near('button'); const id = b && b.closest('article.ask').dataset.ask; const l = b && S.lost[id];
+    const name = b ? id + '|' + b.dataset.k : near('button, a, summary, label') ? 'other' : ''; if (hand && !half) tap.hit = name; // what the first half has hit: after a near miss the next press is one of its own
     const counts = Boolean(b) && (!hand || !layOf.has(b) || lain(layOf.get(b), x, y, at));
-    if (counts && !(half && isOpt(b))) { if (l && isOpt(b)) { S.lost[id] = null; if (l.asked) S.notes[id] = null; } else if (l) l.said = 0; return; }
+    if (counts && !(half && isOpt(b) && tap.hit === name)) { if (l && isOpt(b)) { S.lost[id] = null; if (l.asked) S.notes[id] = null; } else if (l) l.said = 0; return; }
     if (b) { e.preventDefault(); e.stopPropagation(); } // (a double click on an option: it stays picked)
     if (counts || half || !hand) return;
     const all = movedAway(x, y, at); if (b) all.push({ id, opt: isOpt(b) });
@@ -257,6 +260,49 @@
     }
     return row;
   }
+  // Pictures that belong to a question: large on the card, a press shows them on the whole screen. The row is kept across redraws, so nothing loads again or jumps.
+  const pics = new Map();
+  // They are fetched two at a time, and only near what she looks at: a browser keeps six connections to the desk, and 送出 needs one at once.
+  const inLine = []; let fetching = 0;
+  const inSight = new IntersectionObserver((L) => { for (const x of L) if (x.isIntersecting) { inSight.unobserve(x.target); inLine.push(x.target); } nextPic(); }, { rootMargin: '1000px' });
+  function nextPic() {
+    while (fetching < 2 && inLine.length) {
+      const img = inLine.shift(); if (!img.isConnected) { inSight.observe(img); continue; }
+      let on = true; const done = () => { if (on) { on = false; fetching--; nextPic(); } }; fetching++;
+      img.addEventListener('load', done); img.addEventListener('error', done); img.src = img.dataset.src;
+    }
+  }
+  function picsOf(a, where) {
+    const k = (where || 'home') + '|' + a.id; const ids = a.images.map((x) => x.id).join(); const old = pics.get(k);
+    if (old && old.dataset.ids === ids) { for (const x of old.querySelectorAll('img[data-again]')) { delete x.dataset.again; inSight.observe(x); } return old; }
+    const row = el('div', 'pics'); row.dataset.ids = ids;
+    a.images.forEach((x, i) => {
+      const box = el('figure', 'pic-box'); const t = el('a', 'pic'); t.href = imgUrl(x.id); t.target = '_blank'; t.rel = 'noopener'; t.title = '點一下放大';
+      const fit = (w, h) => { if (w > 0 && h > 0) { box.style.setProperty('--ratio', String(w / h)); box.style.setProperty('--w', w + 'px'); } };
+      const img = el('img'); img.alt = '圖 ' + (i + 1); fit(x.w, x.h); img.addEventListener('load', () => fit(img.naturalWidth, img.naturalHeight)); img.dataset.src = imgUrl(x.id); inSight.observe(img);
+      let tries = 0; img.addEventListener('error', () => { if (++tries < 6) img.dataset.again = '1'; }); // it did not arrive: asked for again at the next redraw
+      t.append(img); box.append(t); if (a.images.length > 1) box.append(el('figcaption', null, img.alt));
+      t.addEventListener('click', (e) => { if (e.ctrlKey || e.metaKey || e.shiftKey) return; e.preventDefault(); zoom(a.images, i, t); });
+      row.append(box);
+    });
+    pics.set(k, row); return row;
+  }
+  function zoom(list, i, from) { // a press anywhere or Esc closes it, the arrow keys turn the pages; from: what she pressed, it is found at the same place afterwards
+    const born = clock(); const top = from.getBoundingClientRect().top; const d = el('dialog', 'zoom'); d.setAttribute('aria-label', '放大的圖'); const img = el('img'); const bar = el('div', 'zoom-bar'); const n = el('span'); const orig = el('a', null, '開原圖'); orig.target = '_blank'; orig.rel = 'noopener';
+    const go = (to) => { i = (to + list.length) % list.length; img.src = orig.href = imgUrl(list[i].id); img.alt = '圖 ' + (i + 1); n.textContent = '圖 ' + (i + 1) + '／' + list.length; d.scrollTop = 0; };
+    const btn = (text, name, f) => { const b = el('button', null, text); b.type = 'button'; b.setAttribute('aria-label', name); b.addEventListener('click', f); return b; };
+    if (list.length > 1) bar.append(btn('‹', '上一張', () => go(i - 1)), n, btn('›', '下一張', () => go(i + 1)));
+    const x = btn('×', '關掉', () => d.close()); x.autofocus = true; bar.append(orig, x); d.append(img, bar);
+    d.addEventListener('click', (e) => { if (e.detail && clock() - born < REST) { e.preventDefault(); e.stopPropagation(); } }, true); // the second half of the double click that opened it
+    d.addEventListener('click', (e) => { if (!e.target.closest('.zoom-bar')) d.close(); });
+    const keys = (e) => { // the others move the picture, never the page behind it
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { if (list.length > 1) go(i + (e.key === 'ArrowLeft' ? -1 : 1)); return; }
+      const h = d.clientHeight * 0.9; const by = { ArrowDown: 60, ArrowUp: -60, PageDown: h, PageUp: -h, Home: -1e9, End: 1e9, ' ': e.target.closest('button, a') ? 0 : h }[e.key];
+      if (by) { e.preventDefault(); d.scrollBy(0, by); }
+    };
+    document.addEventListener('keydown', keys, true);
+    d.addEventListener('close', () => { document.removeEventListener('keydown', keys, true); d.remove(); if (from.isConnected) window.scrollBy(0, from.getBoundingClientRect().top - top); measure(); }); document.body.append(d); go(i); d.showModal(); measure();
+  }
   document.addEventListener('paste', (e) => {
     const files = imageFiles(e.clipboardData); if (!files.length) return;
     if (e.target && e.target.tagName === 'TEXTAREA' && e.clipboardData.getData('text/plain')) return; // e.g. cells copied from a spreadsheet: keep the text
@@ -289,7 +335,7 @@
     const v = seen(a.id);
     delete S.unsure[a.id]; S.sending[a.id] = true; S.notes[a.id] = { text: '送出中…' }; render();
     try {
-      const r = await fetch('/api/answer', { ...within(20000), method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ askId: a.id, choice, text, images, askRev: rev(a), ...(v.first < rev(a) ? { askFirst: v.first } : {}) }) });
+      const r = await fetch('/api/answer', { ...within(60000), method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ askId: a.id, choice, text, images, askRev: rev(a), ...(v.first < rev(a) ? { askFirst: v.first } : {}) }) });
       const j = await r.json().catch(() => ({}));
       if (!r.ok) {
         S.notes[a.id] = { err: true, text: j.message || ('沒送出去（' + r.status + '）。') }; S.editing[a.id] = true; // in view also when she has answered on another device meanwhile
@@ -307,7 +353,7 @@
   }
   function pickOfAnswer(a) { // she changes an answer: marked is the option of the present one, wherever she gave it, until she presses another one here
     const ans = S.data.answers[a.id]; const which = [ans.at, ans.rev].join(); if (S.picks[a.id] !== undefined && (!S.auto[a.id] || S.auto[a.id] === which)) return;
-    unpick(a.id); if (ans.choice) { S.picks[a.id] = ans.choice; S.auto[a.id] = which; }
+    const was = S.picks[a.id]; unpick(a.id); if (ans.choice) { S.picks[a.id] = ans.choice; S.auto[a.id] = which; } if (S.picks[a.id] !== was) S.flip[a.id] = (S.flip[a.id] || 0) + 1;
   }
   function controls(a, where) {
     const rid = (where === 'panel' ? 'preply-' : 'reply-') + a.id;
@@ -354,7 +400,7 @@
   }
   function askCard(a, compact, where) {
     const card = drawCard(a, compact, where);
-    if (missed(a.id)) card.append(el('div', 'note err missed', '畫面剛好變了，剛才那一下沒有算，請再按一次。'));
+    if (missed(a.id)) card.append(el('div', 'note err missed', MISSED));
     return card;
   }
   function drawCard(a, compact, where) {
@@ -393,7 +439,7 @@
       const recips = [a.from].concat(a.notify || []); const got = (S.data.deliveredTo && S.data.deliveredTo[a.id]) || [];
       const tags = el('div', 'ask-meta');
       for (const r of recips) tags.append(el('span', 'tag ' + (got.includes(r) ? 'ok' : 'pending'), got.includes(r) ? '已送達 ' + short(r) : '等 ' + short(r) + ' 讀取'));
-      const edit = el('button', 'text-btn', '改回覆'); edit.type = 'button'; edit.addEventListener('click', () => { S.editing[a.id] = true; render(); });
+      const edit = el('button', 'text-btn', '改回覆'); edit.type = 'button'; edit.addEventListener('click', () => { unpick(a.id); S.editing[a.id] = true; render(); }); // (what she had picked here before that answer, and never sent, is older)
       tags.append(edit); card.append(tags);
       return card;
     }
@@ -406,6 +452,7 @@
       card.append(ctx);
       if (long) { const t = el('button', 'text-btn', S.ctxOpen[a.id] ? '收起背景' : '看完整背景'); t.type = 'button'; t.addEventListener('click', () => { S.ctxOpen[a.id] = !S.ctxOpen[a.id]; render(); }); card.append(t); }
     }
+    if ((a.images || []).length) card.append(picsOf(a, where));
     if (a.recommendText || a.recommend) {
       const rec = el('div', 'rec');
       const opt = (a.options || []).find((o) => o.key === a.recommend);
@@ -876,7 +923,8 @@
     box.append(ta);
     if ((S.images[key] || []).length) box.append(thumbs(S.images[key], true, key));
     const row = el('div', 'send-row');
-    const btn = el('button', 'send', '送出'); btn.type = 'button'; btn.disabled = Boolean(S.sending[key]); btn.addEventListener('click', () => sendTalk(id));
+    const btn = el('button', 'send', '送出'); btn.type = 'button'; btn.disabled = Boolean(S.sending[key]);
+    btn.addEventListener('click', (e) => { if (e.detail && clock() - bare < REST) { S.notes[key] = { err: true, text: MISSED }; C.dirty = true; renderTalkPanel(); } else sendTalk(id); });
     const pick = el('input'); pick.type = 'file'; pick.accept = IMG_OK.join(','); pick.multiple = true; pick.hidden = true;
     pick.addEventListener('change', () => { const f = Array.from(pick.files || []); if (f.length) attachImages(key, f); });
     const pb = el('button', 'text-btn', '＋ 附圖'); pb.type = 'button'; pb.addEventListener('click', () => pick.click());
@@ -962,16 +1010,16 @@
     const box = $('file-view'); box.hidden = false; box.textContent = '';
     const inner = el('div', 'file-inner'); inner.setAttribute('role', 'dialog'); inner.setAttribute('aria-label', fp);
     const head = el('div', 'file-head'); const close = el('button', 'text-btn', '關閉 ✕'); close.type = 'button';
-    const shut = () => { box.hidden = true; box.textContent = ''; };
-    close.addEventListener('click', shut); box.onclick = (e) => { if (e.target === box) shut(); };
-    head.append(el('code', null, fp), close); const wait = el('p', 'note', '讀取中…'); inner.append(head, wait); box.append(inner); close.focus();
+    const shut = () => { box.hidden = true; box.textContent = ''; measure(); };
+    close.addEventListener('click', shut); const born = clock(); box.onclick = (e) => { if (e.target === box && !(e.detail && clock() - born < REST)) shut(); }; // (not by the second half of the double click that opened it)
+    head.append(el('code', null, fp), close); const wait = el('p', 'note', '讀取中…'); inner.append(head, wait); box.append(inner); close.focus(); measure();
     try {
       const r = await fetch('/api/file?path=' + encodeURIComponent(fp), { cache: 'no-store' }); const j = await r.json().catch(() => ({})); wait.remove();
       if (!r.ok) inner.append(el('p', 'note err', j.message || ('開不了（' + r.status + '）')));
       else { inner.append(el('div', 'file-meta', '更新於 ' + fmt(j.mtime))); if (/\.txt$/i.test(fp)) { const pre = el('pre', 'file-pre'); pre.textContent = j.text; inner.append(pre); } else inner.append(renderMd(j.text)); }
     } catch (e) { wait.textContent = '開不了：服務沒有回應。'; }
   }
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('file-view').hidden) { $('file-view').hidden = true; $('file-view').textContent = ''; } });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('file-view').hidden) { $('file-view').hidden = true; $('file-view').textContent = ''; measure(); } });
 
   // ---------- frame ----------
   // Never rebuild the page under the owner's hands. While typing (IME composing, or a key in the last 3 s in a text box)
@@ -1005,16 +1053,35 @@
     renderHome(); renderOrg(); renderUnplaced(); renderBoard(); renderDecisions(); loadFeed(); renderTalkList(); drawTalkPanel(); renderRules(); if (S.view === 'org' && !C.list) loadConvos();
     $('rail-foot').textContent = '更新 ' + fmt(S.data.now) + ' · ' + S.data.decisions.filter((d) => d.status !== 'superseded').length + ' 條有效決定';
     if (active) { const back = document.getElementById(active); if (back && (back.tagName === 'TEXTAREA' || back.tagName === 'INPUT')) { back.focus(); try { if (sel != null) back.setSelectionRange(sel, sel); } catch (e) {} } }
-    measure(y0);
+    samePlace(); measure(y0);
+  }
+  // A newer version of this page is on the desk: it is loaded when nothing has been touched for ten minutes, and only when nothing gets
+  // lost by it (what she writes is kept in the browser; a picked option and pasted pictures are not). She finds the same place again.
+  let touched = Date.now(); // (this clock goes on while a phone sleeps)
+  for (const x of ['pointerdown', 'pointermove', 'keydown', 'input', 'wheel', 'touchmove']) document.addEventListener(x, (e) => { if (x !== 'pointermove' || e.movementX || e.movementY) touched = Date.now(); }, { passive: true, capture: true });
+  const some = (o) => Object.values(o).some((x) => (Array.isArray(x) ? x.length : x));
+  const atRest = () => Date.now() - touched > 600000 && !document.querySelector('dialog') && $('file-view').hidden && ![S.filter, S.q, L.q, L.from, L.day].some(Boolean) && !some(S.sending) && !some(S.uploading) && !some(S.images)
+    && !S.data.asks.some((a) => askState(a) !== 'closed' && S.picks[a.id] && S.picks[a.id] !== (S.data.answers[a.id] || {}).choice);
+  async function loadNew() { // true: the page is on its way
+    try { if (!(await fetch('/', { cache: 'no-store', ...within(15000) })).ok || !atRest()) return false; } catch (e) { return false; } // (never into an error page; and she may just have come back)
+    const c = [...document.querySelectorAll('article.ask')].find((x) => { const q = x.getBoundingClientRect(); return q.height && q.bottom > 0; });
+    try { sessionStorage.setItem('desk-place', JSON.stringify({ id: c ? c.id : '', top: c ? c.getBoundingClientRect().top : 0, y: window.scrollY })); history.scrollRestoration = 'manual'; } catch (e) {}
+    const off = (v) => { document.body.inert = v; document.body.style.opacity = v ? '.5' : ''; }; off(true); setTimeout(off, 15000, false); // what she would press now would be lost
+    location.reload(); return true;
+  }
+  function samePlace() {
+    let was = null; try { was = JSON.parse(sessionStorage.getItem('desk-place')); sessionStorage.removeItem('desk-place'); } catch (e) {} if (!was) return;
+    const c = was.id && $(was.id); window.scrollBy(0, c ? c.getBoundingClientRect().top - was.top : was.y - window.scrollY); history.scrollRestoration = 'auto';
   }
   let refreshing = false; let refreshAgain = false;
   async function refresh() {
     if (refreshing) { refreshAgain = true; return; } // one at a time; a burst of changes becomes one more refresh
     refreshing = true;
     try {
-      const r = await fetch('/api/state', { cache: 'no-store', ...within(30000) });
+      const r = await fetch('/api/state?app=' + encodeURIComponent(S.app || ''), { cache: 'no-store', ...within(120000) });
       if (r.status === 401) { $('status').hidden = false; $('status').textContent = '登入過期了：電腦上用 desk open，手機用 desk pair。'; return; }
-      S.data = await r.json(); forgetSeen();
+      S.data = await r.json(); forgetSeen(); for (const k of [...pics.keys()]) if (!S.data.asks.some((a) => a.id === k.split('|')[1] && askState(a) !== 'closed')) pics.delete(k);
+      if (S.app && S.app !== S.data.app && atRest() && await loadNew()) return; S.app = S.app || S.data.app;
       for (const id of Object.keys(S.mine)) { const s = S.data.answers[id]; if (s && s.rev >= S.mine[id].rev) delete S.mine[id]; else S.data.answers[id] = S.mine[id]; }
       for (const id of Object.keys(S.unsure)) { // the service did not reply to an answer: was it stored all the same?
         const x = S.unsure[id]; const s = S.data.answers[id]; const same = s && s.choice === x.choice && s.text === x.text && (s.images || []).join() === x.images; delete S.unsure[id];

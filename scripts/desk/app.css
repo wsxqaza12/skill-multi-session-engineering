@@ -312,6 +312,24 @@ input[type=search] { flex: 1 1 260px; min-width: 0; }
 .group-h { margin: 10px 0 -4px; display: flex; align-items: baseline; gap: 10px; font-family: var(--title); font-size: 16px; }
 .group-h em { font-style: normal; font-family: var(--mono); font-size: 12px; color: var(--blaze); }
 
+/* pictures in a question: as large as the card allows, never larger than they are; very long ones show their top */
+.pics { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 12px; min-width: 0; }
+.pic-box { --h: 260px; margin: 0; width: calc(var(--h) * var(--ratio, 1.6)); max-width: min(100%, var(--w, 100%)); min-width: min(100%, 120px, var(--w, 120px)); }
+.pic-box:only-child { --h: 420px; }
+.pic-box figcaption { margin-top: 4px; font-size: 13px; color: var(--muted); white-space: nowrap; }
+.pic { display: block; width: 100%; box-sizing: border-box; aspect-ratio: var(--ratio, 1.6); max-height: var(--h); overflow: hidden; border: 1px solid var(--line); border-radius: 10px; background: var(--bg-2); cursor: zoom-in; }
+.pic:hover, .pic:focus-visible { border-color: var(--accent); }
+.pic img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: top; }
+.pic img:not([src]) { visibility: hidden; } /* it waits for its turn */
+.zoom { width: 100vw; max-width: none; height: 100vh; height: 100dvh; max-height: none; margin: 0; padding: 0 0 76px; box-sizing: border-box; border: 0; background: rgba(12, 17, 18, .94); overflow: auto; overscroll-behavior: contain; cursor: zoom-out; }
+.zoom[open] { display: grid; align-items: safe center; justify-items: center; }
+.zoom img { display: block; max-width: 100%; height: auto; }
+.zoom-bar { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 4px; padding: 4px 8px; border-radius: 999px; background: var(--surface); color: var(--ink); border: 1px solid var(--line); font-size: 14px; cursor: default; white-space: nowrap; }
+.zoom-bar button, .zoom-bar a { all: unset; min-width: 28px; padding: 8px; text-align: center; cursor: pointer; color: var(--accent); line-height: 1.4; }
+.zoom-bar button { font-size: 20px; }
+.zoom-bar button:focus-visible, .zoom-bar a:focus-visible { outline: 2px solid var(--accent); border-radius: 8px; }
+@media (max-width: 820px) { .pic-box { --h: 200px; } .pic-box:only-child { --h: 320px; } }
+
 /* pasted images */
 .compose:focus { outline: none; }
 .compose.dragover { outline: 2px dashed var(--accent); outline-offset: 6px; border-radius: 12px; }
@@ -391,7 +409,7 @@ input[type=search] { flex: 1 1 260px; min-width: 0; }
 .md .file-link:focus-visible { outline: 2px solid var(--accent); border-radius: 4px; }
 .md.clamped { max-height: 10.5em; overflow: hidden; cursor: pointer; -webkit-mask-image: linear-gradient(#000 55%, transparent); mask-image: linear-gradient(#000 55%, transparent); }
 /* file viewer */
-.file-view { position: fixed; inset: 0; z-index: 40; background: color-mix(in srgb, var(--bg) 72%, transparent); backdrop-filter: blur(6px); display: grid; justify-items: center; align-items: start; overflow: auto; padding: 5vh 16px 12vh; }
+.file-view { position: fixed; inset: 0; z-index: 40; background: color-mix(in srgb, var(--bg) 72%, transparent); backdrop-filter: blur(6px); display: grid; justify-items: center; align-items: start; overflow: auto; overscroll-behavior: contain; padding: 5vh 16px 12vh; }
 .file-inner { width: min(62rem, 100%); background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 18px 24px 28px; display: grid; gap: 12px; min-width: 0; }
 .file-head { display: flex; gap: 12px; align-items: flex-start; justify-content: space-between; }
 .file-head code { font-family: var(--mono); font-size: 12.5px; color: var(--muted); overflow-wrap: anywhere; }

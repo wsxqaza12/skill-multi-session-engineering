@@ -54,7 +54,7 @@ desk backup --setup <私人 git repo 的 clone 資料夾>   # 每小時自動備
    desk ask --from api --title "一行標題" --kind decide --context-file /tmp/ctx.txt \
      --option a=好 --option 'b=不要|一句說明' --recommend a --why "為什麼建議 a" [--notify web,docs] [--approval]
    ```
-   要 owner 動手的事用 `--kind act`；正式核准，例如發佈、上線，加 `--approval`。背景一定用 `<<'EOF'`，不然反引號和 `$()` 會被 shell 執行。要 owner 看的內容直接寫進題目：claude.ai 上的 artifact、對話、專案換了帳號就打不開，題目裡有這種連結時 desk 會提醒你。
+   要 owner 動手的事用 `--kind act`；正式核准，例如發佈、上線，加 `--approval`。背景一定用 `<<'EOF'`，不然反引號和 `$()` 會被 shell 執行。要 owner 看畫面就把圖放進題目：`--image a.png,b.png`（PNG、JPG、WebP、GIF，最多 6 張，每張 10 MB 以內），卡片上直接看得到，點了放大；好幾張時會標「圖 1」「圖 2」，背景裡就這樣稱呼。`--update --image …` 整組換掉，`--image none` 拿掉。其他電腦上的 session 還不能附圖。文字內容也直接寫進題目：claude.ai 上的 artifact、對話、專案換了帳號就打不開，題目裡有這種連結時 desk 會提醒你。
 2. **等回覆**：在背景跑 `desk wait --session <你的id>`，回覆到了就會結束並叫醒你。**它是一次性的，處理完要在同一則回覆裡再跑一次。** 等的時候不要停在聊天裡等 owner 回答，也不要寫「你同意我才繼續」：先做其他不受影響的工作；真的沒事可做，就讓 wait 掛著並結束這一輪。
    - 會叫醒你的有三種：owner 回覆你的提問、owner 在頁面上直接對你說話、任何人在 desk 日誌裡寫了 `@<你的id>`（主控的核准和結論就是這樣送來的，不用再另外傳訊息）。急事寫 `@<id>!` 會在一分半鐘內叫醒（`wakeSettleSeconds`，預設 90 秒）：這段時間內又來的急事、你自己提問的回覆，會併成同一次叫醒，最多延後 5 分鐘（`wakeSettleMaxMinutes`）。一般的 `@<id>`，以及你只是被列為「要知道」的別人的回覆，會等最舊的那則滿 20 分鐘（`config.json` 的 `mentionHoldMinutes`）才一起送；有急事先叫醒時，它們會順便一起送到。owner 在頁面上直接對你說話，一律立刻送到。一般進度不要 @ 別人，每次叫醒都要把整段對話重讀一次。
    - 一個 session 只掛一份 wait，而且要用工具的背景執行功能來跑，不要用 `&` 或把輸出丟掉（那份會把訊息收走，你卻看不到）。要停掉多的那份，用停止背景工作的工具（Claude Code 是 TaskStop），**不要用 `pgrep -f`／`pkill -f` 比對 `desk wait` 字樣**：開場指示如果是從啟動參數傳進來的，你自己的 Claude 程序參數裡也有這串字，會連自己一起停掉。開新 session 時，開場指示放在檔案裡，啟動參數只寫「讀這個檔案並照做」。

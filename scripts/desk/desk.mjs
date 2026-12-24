@@ -230,7 +230,7 @@ function idList(name, v) {
 // ---------- asks ----------
 // A question's versions: the first, and one more for every change of what the owner sees on its card. The older texts stay in ask-versions/.
 const askRev = (a) => (a.versions || []).length + 1;
-const askShown = (a) => ({ 標題: a.title, 背景: a.context, 選項: a.options, 建議: a.recommend, 建議理由: a.recommendText, 類型: a.kind, 正式核准: Boolean(a.approval) });
+const askShown = (a) => ({ 標題: a.title, 背景: a.context, 選項: a.options, 建議: a.recommend, 建議理由: a.recommendText, 圖片: (a.images || []).map((x) => x.id), 類型: a.kind, 正式核准: Boolean(a.approval) });
 // A page on claude.ai opens only for the account that made it (published and shared ones for everybody).
 const pageLinks = (a) => new Set(JSON.stringify([a.title, a.context, a.options, a.recommendText]).match(/https?:\/\/(?:www\.)?claude\.ai\/(?!(?:public|share)\/)(?:[\w-]+\/)*(?:artifacts?|chat|project|design|code)\/[\w-]+/gi));
 function warnPages(ask, before) {
@@ -255,6 +255,38 @@ function parseOptions(args) {
     return note ? { key, label, note } : { key, label };
   });
 }
+// Pictures in a question are copied into images/, checked like the ones the owner pastes. One that was there already keeps its id, so it does not count as changed.
+// Width and height, from the head of the file: the page keeps the room free before the picture is there.
+function imageSize(ext, b) {
+  try {
+    if (ext === 'png') return [b.readUInt32BE(16), b.readUInt32BE(20)];
+    if (ext === 'gif') return [b.readUInt16LE(6), b.readUInt16LE(8)];
+    if (ext === 'webp') {
+      const k = b.toString('latin1', 12, 16); if (k === 'VP8X') return [1 + b.readUIntLE(24, 3), 1 + b.readUIntLE(27, 3)];
+      if (k === 'VP8 ') return [b.readUInt16LE(26) & 0x3fff, b.readUInt16LE(28) & 0x3fff]; const n = b.readUInt32LE(21); return [1 + (n & 0x3fff), 1 + ((n >>> 14) & 0x3fff)];
+    }
+    for (let i = 2; b[i] === 0xff; i += 2 + b.readUInt16BE(i + 2)) if (b[i + 1] >= 0xc0 && b[i + 1] <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(b[i + 1])) return [b.readUInt16BE(i + 7), b.readUInt16BE(i + 5)]; // JPG: the first frame header
+  } catch {}
+  return [0, 0];
+}
+const hasImages = (args) => args.image !== undefined || args.images !== undefined; // (--images is understood as well)
+function askImages(args, old = []) {
+  const v = args.image === undefined ? args.images : args.image; if (v === 'none' && args._.length < 2) return [];
+  const files = [...arr(v), ...args._.slice(1)].flatMap((x) => (x === true ? [] : fs.existsSync(x) ? [x] : x.split(',').map((y) => y.trim()).filter(Boolean)));
+  if (!files.length) throw new UsageError('--image 後面要接圖檔：--image a.png,b.png（把圖拿掉：--image none）'); // (the shell makes several words of --image shots/*.png)
+  if (files.length > MAX_IMAGES_PER_ANSWER) throw new UsageError(`一題最多 ${MAX_IMAGES_PER_ANSWER} 張圖`);
+  const all = files.map((f) => {
+    let st = null; try { st = fs.statSync(f); } catch {} if (!st?.isFile()) throw new UsageError(`找不到圖檔：${f}`);
+    if (st.size > IMG_MAX) throw new UsageError(`圖片太大（上限 10 MB）：${f}`);
+    const b = fs.readFileSync(f); const ext = Object.keys(IMG_MIME).find((x) => imageMagicOk(x, b)); if (!ext) throw new UsageError(`不是 PNG、JPG、WebP 或 GIF 圖片：${f}`);
+    if (ext === 'png' && !b.includes('IEND')) throw new UsageError(`圖檔還沒寫完，或是壞了：${f}`);
+    const sum = crypto.createHash('sha256').update(b).digest('hex').slice(0, 12); const same = old.find((o) => o.id.slice(9) === `${sum}.${ext}`);
+    const [w, h] = imageSize(ext, b); return { b, x: same || { id: `${nowIso().slice(0, 10).replace(/-/g, '')}-${sum}.${ext}`, ...(w && h ? { w, h } : {}) } };
+  });
+  fs.mkdirSync(p('images'), { recursive: true });
+  for (const { b, x } of all) { const t = p('images', `.${x.id}.${process.pid}`); fs.writeFileSync(t, b, { mode: 0o600 }); fs.renameSync(t, p('images', x.id)); }
+  return all.map((o) => o.x);
+}
 // Commands that read a question, change it and write it back, one at a time: two at the same moment would lose one change.
 function withAsk(id, fn) { checkId('ask id', String(id || '')); ensureHome(); return withLock(p('locks', `ask-${id}.lock`), fn); }
 function cmdAskUpdate(args) {
@@ -273,6 +305,7 @@ function cmdAskUpdate(args) {
   if (args.notify !== undefined) { const n = idList('--notify', args.notify).filter((x) => x !== ask.from); if (n.length) ask.notify = n; else delete ask.notify; changed.push('通知對象'); }
   if (args.kind !== undefined) { ask.kind = args.kind === 'act' ? 'act' : 'decide'; changed.push('類型'); }
   if (args.approval !== undefined) { ask.approval = args.approval !== 'false'; changed.push('正式核准'); }
+  if (hasImages(args)) { const x = askImages(args, before.images); if (x.length) ask.images = x; else delete ask.images; changed.push('圖片'); }
   if (!changed.length) throw new UsageError('沒有要改的欄位');
   ask.updatedAt = nowIso();
   const was = askShown(before); const is = askShown(ask); const parts = Object.keys(is).filter((k) => JSON.stringify(is[k]) !== JSON.stringify(was[k]));
@@ -307,12 +340,13 @@ function cmdAsk(args) {
   const id = args.id ? String(args.id) : newAskId(); checkId('--id', id);
   ensureHome();
   if (fs.existsSync(p('asks', `${id}.json`))) throw new UsageError(`已經有 ${id} 這題了`);
-  const ask = { id, from, title, kind, approval: Boolean(args.approval), context: context || '', options, recommend: recommend || null,
+  const images = hasImages(args) ? askImages(args) : [];
+  const ask = { id, from, title, kind, approval: Boolean(args.approval), context: context || '', ...(images.length ? { images } : {}), options, recommend: recommend || null,
     recommendText: recommendText || '', ...(notify.length ? { notify } : {}), status: 'open', createdAt: nowIso() };
   writeJson(p('asks', `${id}.json`), ask);
   logEvent({ type: 'asked', askId: id, from });
   touchSeen(from); bindCodex(from);
-  writeLog({ from, kind: 'ask', text: `問 ${OWNER()}（${id}）：${title}${notify.length ? `\n回覆也送給：${notify.join('、')}` : ''}` });
+  writeLog({ from, kind: 'ask', text: `問 ${OWNER()}（${id}）：${title}${images.length ? `（附圖 ${images.length} 張）` : ''}${notify.length ? `\n回覆也送給：${notify.join('、')}` : ''}` });
   console.log(id); warnPages(ask);
 }
 function cmdNotify(args) {
@@ -1459,6 +1493,9 @@ function readReport(raw) {
   try { return { real: o.real, mtime: o.st.mtime.toISOString(), text: readFd(o.fd, o.st.size).toString('utf8') }; } finally { fs.closeSync(o.fd); }
 }
 
+// Which page files this server started with: a page that was opened with older ones loads itself again (app.js, atRest). Not looked up again later: while a new version is being put in place, a page would load halfway or find the server gone.
+let pageFiles = '';
+const pageVersion = () => (pageFiles ||= ['page.html', 'app.css', 'app.js'].map((f) => { try { return fs.statSync(path.join(APP_DIR, f)).mtimeMs; } catch { return 0; } }).join());
 function stateForPage() {
   const asks = listJson('asks');
   const answers = Object.fromEntries(listJson('answers').map((a) => [a.askId, a]));
@@ -1484,7 +1521,7 @@ function stateForPage() {
     brand: (typeof brand === 'string' && brand.trim()) || 'desk',
   };
   const listening = [...listeners()];
-  return { now: nowIso(), owner: OWNER(), ui, listening, open: openState(), remotes: remotesOf(HOME).map((r) => ({ prefix: r.prefix, label: r.label, up: remoteStatus(r).up })), stale: staleCache.list, unplaced, running, seen: readSeen(), rules: Array.isArray(config().rules) ? config().rules.map(String) : [], groups: config().groups || null, groupFromTmux: config().groupFromTmux || null, org: { ...org(), nodes: org().nodes.map((n) => (remoteFor(n.id) ? { ...n, tmux: sideLabel(n) } : n)) }, asks, answers, delivered, deliveredTo, lastDelivery, board: listJson('board'), projects: listJson('projects'), decisions };
+  return { now: nowIso(), owner: OWNER(), ui, app: pageVersion(), listening, open: openState(), remotes: remotesOf(HOME).map((r) => ({ prefix: r.prefix, label: r.label, up: remoteStatus(r).up })), stale: staleCache.list, unplaced, running, seen: readSeen(), rules: Array.isArray(config().rules) ? config().rules.map(String) : [], groups: config().groups || null, groupFromTmux: config().groupFromTmux || null, org: { ...org(), nodes: org().nodes.map((n) => (remoteFor(n.id) ? { ...n, tmux: sideLabel(n) } : n)) }, asks, answers, delivered, deliveredTo, lastDelivery, board: listJson('board'), projects: listJson('projects'), decisions };
 }
 // Pasted images: server-named files under images/, raster types only (no SVG), checked by magic bytes.
 const IMG_ID_RE = /^\d{8}-[0-9a-f]{12}\.(png|jpg|webp|gif)$/;
@@ -1507,10 +1544,11 @@ function readRaw(req, max) {
     req.on('error', reject);
   });
 }
-// Uploaded images that no current answer references are removed after a day.
+// Images that no answer, message or question (with its older versions) refers to are removed after a day.
 function sweepImages() {
   let names = []; try { names = fs.readdirSync(p('images')); } catch { return; }
   const keep = new Set(); for (const a of [...listJson('answers'), ...listJson('messages')]) for (const x of (a.images || [])) keep.add(x);
+  for (const a of [...listJson('asks'), ...listJson('ask-versions')]) for (const x of (a.images || [])) keep.add(x.id);
   for (const n of names) {
     if (keep.has(n)) continue;
     try { if (Date.now() - fs.statSync(p('images', n)).mtimeMs > 24 * 3600 * 1000) fs.unlinkSync(p('images', n)); } catch {}
@@ -1611,7 +1649,11 @@ function serve(args) {
       if (req.method === 'GET' && url.pathname === '/') return send(res, 200, fs.readFileSync(path.join(APP_DIR, 'page.html')), 'text/html; charset=utf-8');
       if (req.method === 'GET' && url.pathname === '/app.js') return send(res, 200, fs.readFileSync(path.join(APP_DIR, 'app.js')), 'text/javascript; charset=utf-8');
       if (req.method === 'GET' && url.pathname === '/app.css') return send(res, 200, fs.readFileSync(path.join(APP_DIR, 'app.css')), 'text/css; charset=utf-8');
-      if (req.method === 'GET' && url.pathname === '/api/state') return send(res, 200, stateForPage());
+      if (req.method === 'GET' && url.pathname === '/api/state') {
+        const s = stateForPage(); // (a page from before 12-24 does not say which one it is: it shows no pictures and cannot load itself again)
+        if (!url.searchParams.has('app')) s.asks = s.asks.map((a) => ((a.images || []).length ? { ...a, context: `（這題附了 ${a.images.length} 張圖。你開著的是舊版頁面，看不到；重新整理一次就會出現。）\n\n${a.context || ''}` } : a));
+        return send(res, 200, s);
+      }
       if (req.method === 'GET' && url.pathname.startsWith('/api/decision/')) {
         const id = decodeURIComponent(url.pathname.slice('/api/decision/'.length));
         if (!/^D-\d{2,4}$|^D-early$/.test(id)) return send(res, 400, { error: 'id' });
@@ -1693,7 +1735,7 @@ function serve(args) {
         let buf; try { buf = readFd(o.fd, o.st.size); } finally { fs.closeSync(o.fd); }
         const ext = id.split('.').pop();
         if (!imageMagicOk(ext, buf)) return send(res, 404, { error: 'not_found' });
-        return send(res, 200, buf, IMG_MIME[ext]);
+        return send(res, 200, buf, IMG_MIME[ext], { 'Cache-Control': 'private, max-age=2592000, immutable' }); // (a picture never changes: a phone fetches it once)
       }
       if (req.method === 'POST' && url.pathname === '/api/upload') {
         if (!allowedOrigins.has(String(req.headers.origin || ''))) return send(res, 403, { error: 'origin' });
@@ -2253,13 +2295,13 @@ const HELP = `desk — 決策台（本機）
   desk tailscale on|off             讓 Tailscale 網路裡的裝置也能連（重啟服務後生效）
   desk register [--hook] [--id …]   依專案資料夾登記這個 session（SessionStart hook 用；不屬於任何專案就不做事）
   desk pair                         產生 6 位數配對碼，給手機登入用（5 分鐘、一次）
-  desk ask --from <id> --title … [--kind decide|act] [--approval] [--context … | --context-file f]
+  desk ask --from <id> --title … [--kind decide|act] [--approval] [--context … | --context-file f] [--image a.png,b.png]
            --option key=標籤[|說明] … [--recommend key] [--why …] [--notify id,id] [--id …]
   desk notify <askId> [--add id,id] [--remove id]   回覆也要送給誰
   desk wait --session <id> [--timeout 秒] [--peek]   等 owner 回覆你問的事（背景用）
   desk wait --ask <askId> [--session 你的 id]           只等這一題
   desk wait --all --as <主控 id>                       等任何回覆（主控記錄用）
-  desk ask --update <askId> [--title …] [--context …] [--option …] [--recommend …] [--why …] [--notify …]   owner 回覆前改內容
+  desk ask --update <askId> [--title …] [--context …] [--option …] [--recommend …] [--why …] [--image … | --image none] [--notify …]   owner 回覆前改內容
   desk withdraw <askId> --reason "…"   撤回（不用問了）
   desk close <askId> --outcome "…"
   desk list [--open] [--from id]
