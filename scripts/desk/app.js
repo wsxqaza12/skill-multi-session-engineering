@@ -151,7 +151,10 @@
     } else list = nodes().filter((n) => n.line === g.key).map((n) => ({ node: n, tmux: n.tmux, index: 0, running: true }));
     return list.sort((a, b) => a.index - b.index);
   }
-  function groupOfFrom(from) { const n = node(from); if (!n) return ''; const gs = groups(); return gs.length && gs[0].bySession ? groupOfNode(n) : n.line; }
+  // '' = in none of the groups the page draws: its questions are under 「其他」
+  function groupOfFrom(from) { const n = node(from); if (!n) return ''; const gs = groups(); const k = gs.length && gs[0].bySession ? groupOfNode(n) : n.line; return gs.some((g) => g.key === k) ? k : ''; }
+  // Who is in no group and waits for the owner: they get a stone at the top as well, as long as they wait.
+  function othersWaiting() { return Array.from(new Set(openAsks().map((a) => a.from))).filter((id) => !groupOfFrom(id)).map((id) => { const n = node(id) || { id, name: '' }; return { node: n, tmux: n.tmux || n.where || '', running: isUp(n) }; }); }
   function askState(a) { if (a.status === 'closed' || a.status === 'withdrawn') return 'closed'; return S.data.answers[a.id] ? 'answered' : 'open'; }
   const openAsks = () => S.data.asks.filter((a) => askState(a) === 'open');
   const match = (from) => !S.filter || from === S.filter;
@@ -193,9 +196,9 @@
     const n = openAsks().length; $('nav-count').hidden = !n; $('nav-count').textContent = String(n);
   }
   function renderTrail() {
-    const host = $('trail'); host.textContent = '';
-    for (const g of groups()) {
-      const members = membersOf(g);
+    const host = $('trail'); host.textContent = ''; const gs = groups();
+    for (const g of gs.length ? gs.concat([{ key: '', label: '其他' }]) : []) {
+      const members = g.key ? membersOf(g) : othersWaiting();
       if (!members.length) continue;
       const lane = el('div', 'lane'); lane.append(el('div', 'lane-name', g.label));
       const row = el('div', 'stones');
