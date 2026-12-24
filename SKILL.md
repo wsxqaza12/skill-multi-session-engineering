@@ -83,6 +83,7 @@ owner（人：決策）
 
 - **用派工腳本派，不要手打 `codex exec`。** 腳本在 `scripts/dispatch/`：`dispatch.sh` 負責寫 prompt、檢查參數、派出；`wait-any-worker.sh` 等 worker 結束。
   - 實作用 high，審查用 xhigh 加 `-s read-only`。一律加 `--ignore-user-config --disable hooks`。
+  - **關掉帳號連上的 App。** `codex exec` 用的是 owner 的 ChatGPT 登入，連上的信箱、日曆、雲端硬碟、GitHub 預設每個 worker 都看得到、用得到，`--ignore-user-config` 關不掉。腳本已經加上 `-c features.apps=false -c features.browser_use=false -c features.browser_use_external=false`；自己寫的程式要叫 `codex exec`，也要加這三個。
   - **不開 fast／priority。** 從開過 fast 的對話 resume，會把 fast 帶回來。
   - 環境裡的金鑰用 `DISPATCH_UNSET_ENV` 拿掉，**金鑰永遠不交給 worker**。
 - **每次派工都要掛等待腳本**，等完要看 `exit.txt`。等待腳本吃的是 dispatch 的相對名稱。

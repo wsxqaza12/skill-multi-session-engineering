@@ -130,7 +130,10 @@ nohup setsid --fork --wait bash -c '
   if [[ $mode = worker ]]; then sandbox=(-c sandbox_mode=danger-full-access); else sandbox=(-s read-only); fi
   # Never hand secrets in the shell environment to a worker or reviewer: list them in DISPATCH_UNSET_ENV.
   unset_args=(); for v in ${DISPATCH_UNSET_ENV:-}; do unset_args+=(-u "$v"); done
-  env "${unset_args[@]}" codex exec -m "${DISPATCH_MODEL:?set DISPATCH_MODEL to the Codex model to use}" -c "model_reasoning_effort=$effort" "${sandbox[@]}" --ignore-user-config --disable hooks -C "$worktree" --json -o "$dir/last.md" < "$dir/prompt.md" > "$dir/events.jsonl" 2> "$dir/stderr.log" 9<&- &
+  # codex exec signs in with your ChatGPT account, and the apps connected to it (mail, calendar, drive, GitHub, ...)
+  # are offered to every run by default. --ignore-user-config does not turn them off; these switches do.
+  appsoff=(-c features.apps=false -c features.browser_use=false -c features.browser_use_external=false)
+  env "${unset_args[@]}" codex exec -m "${DISPATCH_MODEL:?set DISPATCH_MODEL to the Codex model to use}" -c "model_reasoning_effort=$effort" "${sandbox[@]}" --ignore-user-config --disable hooks "${appsoff[@]}" -C "$worktree" --json -o "$dir/last.md" < "$dir/prompt.md" > "$dir/events.jsonl" 2> "$dir/stderr.log" 9<&- &
   pid=$!
   printf "time=%s\nmode=%s\neffort=%s\nworktree=%s\nhead=%s\npid=%s\n" "$(date -Is)" "$mode" "$effort" "$worktree" "$head" "$pid" > "$dir/dispatched.txt"
   if wait "$pid"; then rc=0; else rc=$?; fi
